@@ -1,0 +1,18 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+*.log
+*.tsbuildinfo
+supabase/.temp/
+.vercel
+
+# Local agent, workflow, and browser debugging artifacts
+.agents/
+.specify/
+SKILLS.md.txt
+.playwright-mcp/
+screenshot-*.png

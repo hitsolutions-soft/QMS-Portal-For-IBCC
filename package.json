@@ -1,0 +1,39 @@
+{
+  "name": "qms-head-office-portal",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "typecheck": "tsc -b --pretty",
+    "test:db": "npx supabase test db",
+    "test:security": "node --experimental-strip-types scripts/test-security.ts",
+    "test:frontend": "node --experimental-strip-types scripts/test-frontend-gate.ts",
+    "test:ingestion": "node --experimental-strip-types scripts/test-cloud-ingestion.ts",
+    "test:monitoring": "node --experimental-strip-types scripts/test-phase04-monitoring.ts",
+    "test:analytics": "node --experimental-strip-types scripts/test-phase05-analytics.ts",
+    "test:phase06": "node --experimental-strip-types scripts/test-phase06-qr-and-feedback.ts",
+    "test:phase06:cloud": "node --experimental-strip-types scripts/test-phase06-cloud-qr-and-feedback.ts",
+    "test": "node --experimental-strip-types scripts/test-frontend-gate.ts && node --experimental-strip-types scripts/test-security.ts && node --experimental-strip-types scripts/test-cloud-ingestion.ts && node --experimental-strip-types scripts/test-phase04-monitoring.ts && node --experimental-strip-types scripts/test-phase05-analytics.ts && node --experimental-strip-types scripts/test-phase06-qr-and-feedback.ts"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.119.2",
+    "lucide-react": "^0.468.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.0.8",
+    "@types/react-dom": "^19.0.3",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  }
+}
