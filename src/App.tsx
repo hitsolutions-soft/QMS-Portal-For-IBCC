@@ -309,6 +309,15 @@ function MfaEnrollmentScreen({ onVerified, onSignOut }: { onVerified: () => void
     if (!supabase) return;
     setBusy(true); setError('');
     try {
+      const { data: existingFactors, error: listError } = await supabase.auth.mfa.listFactors();
+      if (listError) throw listError;
+      const staleUnverified = (existingFactors?.all ?? []).filter(
+        (f) => f.factor_type === 'totp' && f.status === 'unverified'
+      );
+      for (const stale of staleUnverified) {
+        const { error: unenrollError } = await supabase.auth.mfa.unenroll({ factorId: stale.id });
+        if (unenrollError) throw unenrollError;
+      }
       const { data, error: enrollError } = await supabase.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'QMS Head Office Authenticator' });
       if (enrollError) throw enrollError;
       setFactorId(data.id);
