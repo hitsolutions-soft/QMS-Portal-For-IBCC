@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-public/
+public-portal/dist-public/
 .env
 .env.*
 !.env.example

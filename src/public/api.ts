@@ -1,0 +1,349 @@
+import type {
+  ActiveBranchOption,
+  FeedbackAnswerInput,
+  FeedbackConfigResponse,
+  FeedbackSubmitResponse,
+  PublicLang,
+  PublicQueueStatus,
+  TicketValidationResponse,
+} from './types';
+
+const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
+const supabasePublicKey = (
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  import.meta.env.VITE_SUPABASE_ANON_KEY ||
+  ''
+).trim();
+
+export const isPublicApiConfigured = Boolean(
+  supabaseUrl && supabasePublicKey && !supabaseUrl.includes('YOUR_PROJECT_REF'),
+);
+
+function buildPublicHeaders(): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    apikey: supabasePublicKey,
+  };
+}
+
+function normalizeQueueStatus(raw: Record<string, unknown>): PublicQueueStatus {
+  const found = Boolean(raw.found);
+  const upcoming = Array.isArray(raw.upcoming_tickets)
+    ? raw.upcoming_tickets.map((item) => String(item).trim()).filter(Boolean)
+    : [];
+
+  return {
+    found,
+    ticket_number: typeof raw.ticket_number === 'string' ? raw.ticket_number : null,
+    status: typeof raw.status === 'string' ? raw.status : null,
+    priority: typeof raw.priority === 'string' ? raw.priority : null,
+    branch_name: typeof raw.branch_name === 'string' ? raw.branch_name : null,
+    branch_code: typeof raw.branch_code === 'string' ? raw.branch_code : null,
+    department_name: typeof raw.department_name === 'string' ? raw.department_name : null,
+    department_code: typeof raw.department_code === 'string' ? raw.department_code : null,
+    counter_number: typeof raw.counter_number === 'number' ? raw.counter_number : null,
+    counter_name: typeof raw.counter_name === 'string' ? raw.counter_name : null,
+    currently_serving_ticket:
+      typeof raw.currently_serving_ticket === 'string'
+        ? raw.currently_serving_ticket
+        : typeof raw.current_serving_ticket === 'string'
+          ? raw.current_serving_ticket
+          : null,
+    upcoming_tickets: upcoming,
+    queue_position: typeof raw.queue_position === 'number' ? raw.queue_position : null,
+    waiting_ahead:
+      typeof raw.waiting_ahead === 'number'
+        ? raw.waiting_ahead
+        : typeof raw.waiting_count === 'number'
+          ? raw.waiting_count
+          : null,
+    estimated_wait_minutes:
+      typeof raw.estimated_wait_minutes === 'number' ? raw.estimated_wait_minutes : null,
+    issued_at: typeof raw.issued_at === 'string' ? raw.issued_at : null,
+    called_at: typeof raw.called_at === 'string' ? raw.called_at : null,
+    served_at: typeof raw.served_at === 'string' ? raw.served_at : null,
+    completed_at: typeof raw.completed_at === 'string' ? raw.completed_at : null,
+    last_updated_at: typeof raw.last_updated_at === 'string' ? raw.last_updated_at : null,
+    last_sync_at: typeof raw.last_sync_at === 'string' ? raw.last_sync_at : null,
+    branch_is_connected:
+      typeof raw.branch_is_connected === 'boolean' ? raw.branch_is_connected : null,
+    qr_tracking_enabled:
+      typeof raw.qr_tracking_enabled === 'boolean' ? raw.qr_tracking_enabled : undefined,
+    server_time: typeof raw.server_time === 'string' ? raw.server_time : null,
+    error: typeof raw.error === 'string' ? raw.error : null,
+  };
+}
+
+/**
+ * Fetch sanitized live queue status strictly via the rate-limited `public-queue-track` Edge Function.
+ * Direct PostgREST RPC access is disabled by design (C-1).
+ */
+export async function fetchPublicQueueTracking(token: string): Promise<PublicQueueStatus> {
+  const trimmed = token.trim();
+  if (!trimmed) {
+    return normalizeQueueStatus({ found: false, error: 'Tracking token is required.' });
+  }
+  if (!isPublicApiConfigured) {
+    return normalizeQueueStatus({ found: false, error: 'Public tracking service is not configured.' });
+  }
+
+  try {
+    const res = await fetch(`${supabaseUrl}/functions/v1/public-queue-track`, {
+      method: 'POST',
+      headers: buildPublicHeaders(),
+      body: JSON.stringify({ token: trimmed }),
+    });
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (res.status === 429) {
+      return normalizeQueueStatus({
+        found: false,
+        error: typeof data?.error === 'string' ? data.error : 'Too many requests. Please wait a moment.',
+      });
+    }
+    if (data && typeof data.found === 'boolean') {
+      return normalizeQueueStatus(data);
+    }
+    return normalizeQueueStatus({
+      found: false,
+      error: typeof data?.error === 'string' ? data.error : 'Queue tracking service is temporarily unavailable.',
+    });
+  } catch {
+    return normalizeQueueStatus({
+      found: false,
+      error: 'Unable to reach queue tracking service. Check your connection and try again.',
+    });
+  }
+}
+
+/**
+ * Load active branches (public branch_code & branch_name only — zero internal UUIDs)
+ * strictly via the rate-limited `public-feedback-config` Edge Function.
+ */
+export async function fetchActiveBranches(): Promise<ActiveBranchOption[]> {
+  if (!isPublicApiConfigured) return [];
+
+  try {
+    const res = await fetch(`${supabaseUrl}/functions/v1/public-feedback-config`, {
+      method: 'GET',
+      headers: buildPublicHeaders(),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => null)) as FeedbackConfigResponse | null;
+    return Array.isArray(data?.branches) ? data.branches : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Load active configurable bilingual feedback questionnaire for the selected branch
+ * strictly via the rate-limited `public-feedback-config` Edge Function.
+ */
+export async function fetchBranchFeedbackConfig(
+  branchRef: string,
+  questionnaireCode?: string,
+): Promise<FeedbackConfigResponse> {
+  if (!isPublicApiConfigured) {
+    return { found: false, branches: [], error: 'Feedback service is not configured.' };
+  }
+
+  const params = new URLSearchParams();
+  params.set('branch', branchRef.trim());
+  if (questionnaireCode?.trim()) {
+    params.set('q', questionnaireCode.trim());
+  }
+
+  try {
+    const res = await fetch(`${supabaseUrl}/functions/v1/public-feedback-config?${params.toString()}`, {
+      method: 'GET',
+      headers: buildPublicHeaders(),
+    });
+    const data = (await res.json().catch(() => null)) as FeedbackConfigResponse | null;
+    if (res.status === 429) {
+      return {
+        found: false,
+        branches: [],
+        error: typeof data?.error === 'string' ? data.error : 'Too many requests. Please wait a moment.',
+      };
+    }
+    if (data && (typeof data.found === 'boolean' || Array.isArray(data.branches))) {
+      return {
+        ...data,
+        branches: Array.isArray(data.branches) ? data.branches : [],
+      };
+    }
+    return {
+      found: false,
+      branches: [],
+      error: typeof data?.error === 'string' ? data.error : 'Unable to load branch feedback questionnaire.',
+    };
+  } catch {
+    return {
+      found: false,
+      branches: [],
+      error: 'Unable to reach feedback service. Please check your connection and try again.',
+    };
+  }
+}
+
+/**
+ * Resolve a legacy dedicated-feedback QR token (?t=...) to its branch, queue number, and questionnaire
+ * strictly via the rate-limited `public-feedback-config` Edge Function (M-1).
+ */
+export async function resolveFeedbackToken(
+  token: string,
+  questionnaireCode?: string,
+): Promise<FeedbackConfigResponse> {
+  if (!isPublicApiConfigured) {
+    return { found: false, branches: [], error: 'Feedback service is not configured.' };
+  }
+
+  const trimmed = token.trim();
+  if (!trimmed) {
+    return { found: false, branches: [], error: 'Tracking token is required.' };
+  }
+
+  try {
+    const res = await fetch(`${supabaseUrl}/functions/v1/public-feedback-config`, {
+      method: 'POST',
+      headers: buildPublicHeaders(),
+      body: JSON.stringify({
+        action: 'resolve_token',
+        token: trimmed,
+        questionnaire: questionnaireCode?.trim() || null,
+      }),
+    });
+    const data = (await res.json().catch(() => null)) as FeedbackConfigResponse | null;
+    if (res.status === 429) {
+      return {
+        found: false,
+        branches: [],
+        error: typeof data?.error === 'string' ? data.error : 'Too many requests. Please wait a moment.',
+      };
+    }
+    if (data && (typeof data.found === 'boolean' || Array.isArray(data.branches))) {
+      return {
+        ...data,
+        branches: Array.isArray(data.branches) ? data.branches : [],
+      };
+    }
+    return {
+      found: false,
+      branches: [],
+      error: typeof data?.error === 'string' ? data.error : 'Unable to verify feedback token.',
+    };
+  } catch {
+    return {
+      found: false,
+      branches: [],
+      error: 'Unable to reach feedback service. Please try again.',
+    };
+  }
+}
+
+/**
+ * Validate an optional queue number against the selected active branch
+ * strictly via the rate-limited `public-feedback-config` Edge Function.
+ */
+export async function validateBranchQueueNumber(
+  branchRef: string,
+  ticketNumber: string,
+): Promise<TicketValidationResponse> {
+  if (!isPublicApiConfigured) {
+    return { valid: false, message: 'Feedback validation service is not configured.' };
+  }
+
+  const cleanBranch = branchRef.trim();
+  const cleanTicket = ticketNumber.trim();
+  if (!cleanBranch || !cleanTicket) {
+    return { valid: false, message: 'Select a branch and enter a queue number to verify.' };
+  }
+
+  try {
+    const res = await fetch(`${supabaseUrl}/functions/v1/public-feedback-config`, {
+      method: 'POST',
+      headers: buildPublicHeaders(),
+      body: JSON.stringify({
+        action: 'validate_ticket',
+        branch: cleanBranch,
+        ticket_number: cleanTicket,
+      }),
+    });
+    const raw = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (res.status === 429) {
+      return { valid: false, message: 'Too many validation attempts. Please wait a moment.' };
+    }
+    if (raw && typeof raw.valid === 'boolean') {
+      return raw as unknown as TicketValidationResponse;
+    }
+    return {
+      valid: false,
+      message: typeof raw?.error === 'string'
+        ? raw.error
+        : 'Queue number could not be verified right now.',
+    };
+  } catch {
+    return { valid: false, message: 'Unable to validate queue number right now.' };
+  }
+}
+
+/**
+ * Submit standalone public feedback strictly via the rate-limited `public-feedback-submit` Edge Function.
+ * Direct PostgREST RPC fallback is intentionally removed (C-1).
+ */
+export async function submitBranchPublicFeedback(payload: {
+  branchCode: string;
+  ticketNumber?: string;
+  token?: string;
+  questionnaireCode?: string;
+  questionnaireVersion?: number;
+  language: PublicLang;
+  answers: FeedbackAnswerInput[];
+  rating?: number | null;
+  categories?: string[];
+  comments?: string | null;
+  idempotencyKey: string;
+}): Promise<FeedbackSubmitResponse> {
+  if (!isPublicApiConfigured) {
+    return { success: false, error: 'Feedback service is not configured.' };
+  }
+
+  const body = {
+    branch: payload.branchCode,
+    ticket_number: payload.ticketNumber?.trim() || null,
+    token: payload.token?.trim() || null,
+    questionnaire_code: payload.questionnaireCode || null,
+    questionnaire_version: payload.questionnaireVersion ?? null,
+    language: payload.language,
+    answers: payload.answers,
+    rating: payload.rating ?? null,
+    categories: payload.categories ?? [],
+    comments: payload.comments?.trim() || null,
+    channel: 'public_web',
+    idempotency_key: payload.idempotencyKey,
+  };
+
+  try {
+    const res = await fetch(`${supabaseUrl}/functions/v1/public-feedback-submit`, {
+      method: 'POST',
+      headers: buildPublicHeaders(),
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => null)) as FeedbackSubmitResponse | null;
+    if (res.status === 429) {
+      return {
+        success: false,
+        error: typeof data?.error === 'string' ? data.error : 'Too many feedback submissions. Please wait a moment.',
+      };
+    }
+    if (data && typeof data.success === 'boolean') {
+      return data;
+    }
+    return {
+      success: false,
+      error: typeof data?.error === 'string' ? data.error : 'Unable to submit feedback right now.',
+    };
+  } catch {
+    return { success: false, error: 'Network error while submitting feedback. Please try again.' };
+  }
+}
