@@ -312,28 +312,46 @@ export function LiveOperations({ access, hasGlobalAccess: _hasGlobalAccess }: Li
                     <div className="telemetry-item">
                       <span>Server Node:</span>
                       <strong style={{ color: '#ceddf0', fontFamily: 'var(--mono)' }}>
-                        {b.installation_display_name || b.installation_code || 'lahore-main-server'}
+                        {b.installation_display_name || b.installation_code || 'No installation linked'}
                       </strong>
                     </div>
                     <div className="telemetry-item">
                       <span>Last Heartbeat:</span>
                       <strong style={{ color: '#d0deef', fontFamily: 'var(--mono)' }}>
                         {b.last_heartbeat_at
-                          ? new Date(b.last_heartbeat_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                          ? new Date(b.last_heartbeat_at).toLocaleString([], {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })
                           : 'Awaiting sync'}
                       </strong>
                     </div>
                     <div className="telemetry-item">
                       <span>Last Ingested Sync:</span>
-                      <strong style={{ color: '#53d6a0', fontFamily: 'var(--mono)' }}>
+                      <strong style={{ color: b.is_connected ? '#53d6a0' : '#d0deef', fontFamily: 'var(--mono)' }}>
                         {b.last_ingested_at
-                          ? new Date(b.last_ingested_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                          ? new Date(b.last_ingested_at).toLocaleString([], {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })
                           : 'Awaiting sync'}
                       </strong>
                     </div>
                     <div className="telemetry-item">
-                      <span>Sync Backlog / Blocked:</span>
-                      <span style={{ color: '#53d6a0', fontWeight: 600 }}>0 Pending · 0 Blocked (Healthy)</span>
+                      <span>Sync Status:</span>
+                      <span style={{ color: b.is_connected ? '#53d6a0' : '#e57373', fontWeight: 600 }}>
+                        {b.is_connected
+                          ? 'Connected (Heartbeat fresh)'
+                          : b.last_heartbeat_at
+                          ? 'Disconnected (Stale heartbeat)'
+                          : 'Awaiting initial heartbeat'}
+                      </span>
                     </div>
                     <div className="telemetry-item">
                       <span>Hardware Counters:</span>

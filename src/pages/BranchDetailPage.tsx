@@ -1340,7 +1340,7 @@ export function BranchDetailPage({
               </button>
             </div>
             <div className="modal-body">
-              <label>Installation Code (e.g. ibcc_lahore_main)</label>
+              <label>Installation Code (e.g. branch_main_server)</label>
               <input
                 type="text"
                 value={instCodeInput}

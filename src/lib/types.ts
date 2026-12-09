@@ -87,6 +87,7 @@ export interface ExecutiveMetrics {
   waiting_tickets: number;
   serving_tickets: number;
   held_tickets: number;
+  stale_unresolved_tickets?: number;
   active_counters: number;
   offline_counters: number;
   completed_today: number;

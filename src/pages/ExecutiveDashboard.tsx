@@ -138,6 +138,23 @@ export function ExecutiveDashboard({
     };
   }, []);
 
+  const connectedBranches = branchCards.filter((b) => b.is_connected);
+  const latestBranchSync =
+    branchCards
+      .map((b) => b.last_ingested_at || b.last_heartbeat_at)
+      .filter((ts): ts is string => Boolean(ts))
+      .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] ?? null;
+
+  const gatewayBadge: { variant: 'green' | 'amber' | 'red' | 'gray'; label: string } = loading
+    ? { variant: 'gray', label: 'CHECKING' }
+    : branchCards.length === 0
+    ? { variant: 'gray', label: 'NO BRANCHES' }
+    : connectedBranches.length === branchCards.length
+    ? { variant: 'green', label: 'ALL CONNECTED' }
+    : connectedBranches.length > 0
+    ? { variant: 'amber', label: `${connectedBranches.length}/${branchCards.length} CONNECTED` }
+    : { variant: 'red', label: 'OFFLINE' };
+
   return (
     <div className="module-container">
       {/* Live Operational Status Toolbar */}
@@ -190,7 +207,11 @@ export function ExecutiveDashboard({
           value={metrics ? String(metrics.active_tickets) : '—'}
           detail={
             metrics
-              ? `${metrics.waiting_tickets} waiting · ${metrics.serving_tickets} serving · ${metrics.held_tickets} held`
+              ? `${metrics.waiting_tickets} waiting · ${metrics.serving_tickets} serving · ${metrics.held_tickets} held${
+                  metrics.stale_unresolved_tickets
+                    ? ` · ${metrics.stale_unresolved_tickets} prior-day unresolved (historical)`
+                    : ''
+                }`
               : 'Syncing queue state…'
           }
           icon={<ClipboardList size={18} />}
@@ -295,7 +316,12 @@ export function ExecutiveDashboard({
                       <span>
                         Sync:{' '}
                         {b.last_ingested_at
-                          ? new Date(b.last_ingested_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                          ? new Date(b.last_ingested_at).toLocaleString([], {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
                           : 'Awaiting'}{' '}
                         <i>·</i> {b.active_tickets} active tickets <i>·</i> {b.active_counters} counters
                       </span>
@@ -452,7 +478,7 @@ export function ExecutiveDashboard({
                 <h2>Edge Gateway Ingestion Health</h2>
                 <p>Cryptographic assurance and architectural compliance</p>
               </div>
-              <Badge variant="blue">EDGE ACTIVE</Badge>
+              <Badge variant={gatewayBadge.variant}>{gatewayBadge.label}</Badge>
             </div>
 
             <div style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -510,7 +536,22 @@ export function ExecutiveDashboard({
 
             <div className="panel-footnote">
               <Cpu size={14} />
-              IBCC Regional Office Lahore connected and synchronized via immutable domain journal.
+              {loading
+                ? 'Checking branch synchronization telemetry…'
+                : branchCards.length === 0
+                ? 'No active branches registered for edge synchronization.'
+                : connectedBranches.length > 0
+                ? `${connectedBranches.length} of ${branchCards.length} active branch${branchCards.length === 1 ? '' : 'es'} connected and synchronized via immutable domain journal.`
+                : `0 of ${branchCards.length} active branch${branchCards.length === 1 ? '' : 'es'} currently connected${
+                    latestBranchSync
+                      ? ` · Last telemetry: ${new Date(latestBranchSync).toLocaleString([], {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}`
+                      : ' · Awaiting branch heartbeat'
+                  }.`}
             </div>
           </section>
         </div>

@@ -33,7 +33,11 @@ export async function loadPortalAccess(userId: string): Promise<PortalAccess> {
   if (!supabase) throw new Error('Supabase is not configured.');
 
   const [branchResult, roleResult, membershipResult] = await Promise.all([
-    supabase.from('branches').select('id, code, name, status, timezone, qr_tracking_enabled, created_at, updated_at').order('name'),
+    supabase
+      .from('branches')
+      .select('id, code, name, status, timezone, qr_tracking_enabled, created_at, updated_at')
+      .neq('status', 'inactive')
+      .order('name'),
     supabase.from('global_user_roles').select('role').eq('user_id', userId),
     supabase
       .from('branch_memberships')
@@ -268,6 +272,7 @@ export async function loadExecutiveMetrics(
     waiting_tickets: 0,
     serving_tickets: 0,
     held_tickets: 0,
+    stale_unresolved_tickets: 0,
     active_counters: 0,
     offline_counters: 0,
     completed_today: 0,
@@ -282,7 +287,9 @@ export async function loadBranchMonitoringCards(): Promise<BranchMonitoringCard[
 
   const { data, error } = await supabase.rpc('get_branch_monitoring_cards');
   if (error) throw error;
-  return (data ?? []) as BranchMonitoringCard[];
+  return ((data ?? []) as BranchMonitoringCard[]).filter(
+    (card) => card.branch_status !== 'inactive'
+  );
 }
 
 export async function loadDepartmentMonitoring(
