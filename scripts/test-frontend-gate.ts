@@ -2,8 +2,23 @@
  * Tests for frontend auth gate logic in development vs production modes.
  */
 
+import assert from 'node:assert/strict';
+
 interface MockSession {
   user: { id: string; email: string };
+}
+
+interface MockMfaStatus {
+  aal_sufficient: boolean;
+  temporary_mfa_exception_active: boolean;
+  temporary_mfa_exception_expires_at: string | null;
+}
+
+function isActiveException(status: MockMfaStatus | null | undefined, nowMs: number): boolean {
+  if (!status || !status.aal_sufficient || !status.temporary_mfa_exception_active) return false;
+  if (!status.temporary_mfa_exception_expires_at) return false;
+  const exp = Date.parse(status.temporary_mfa_exception_expires_at);
+  return Number.isFinite(exp) && exp > nowMs;
 }
 
 function mockResolveAuthGate(params: {
@@ -12,6 +27,8 @@ function mockResolveAuthGate(params: {
   assuranceLevel: 'aal1' | 'aal2';
   hasVerifiedTotp: boolean;
   mfaEndpointsAvailable: boolean;
+  dbMfaStatus?: MockMfaStatus | null;
+  nowMs?: number;
 }) {
   if (!params.session) return { status: 'signed-out' };
 
@@ -35,6 +52,9 @@ function mockResolveAuthGate(params: {
   }
   if (params.hasVerifiedTotp) {
     return { status: 'mfa-challenge', factorId: 'factor-123' };
+  }
+  if (isActiveException(params.dbMfaStatus, params.nowMs ?? Date.now())) {
+    return { status: 'ready', session: params.session };
   }
   return { status: 'mfa-enrollment-required' };
 }
@@ -77,7 +97,59 @@ console.log('  ✓ PASS: Production mode strictly routes enrolled users to TOTP 
 
 // Test 7: Production mode with AAL2
 const r7 = mockResolveAuthGate({ session: dummySession, isDev: false, assuranceLevel: 'aal2', hasVerifiedTotp: true, mfaEndpointsAvailable: true });
-console.assert(r7.status === 'ready', 'Test 7 Failed');
+assert.equal(r7.status, 'ready', 'Test 7 Failed');
 console.log('  ✓ PASS: Production mode allows verified AAL2 session');
 
-console.log('\nALL 7 FRONTEND AUTH GATE TESTS PASSED! ✓\n');
+// Test 8: Production mode with active, non-expired DB temporary MFA exception
+const nowMs = Date.parse('2026-12-09T08:00:00Z');
+const r8 = mockResolveAuthGate({
+  session: dummySession,
+  isDev: false,
+  assuranceLevel: 'aal1',
+  hasVerifiedTotp: false,
+  mfaEndpointsAvailable: true,
+  nowMs,
+  dbMfaStatus: {
+    aal_sufficient: true,
+    temporary_mfa_exception_active: true,
+    temporary_mfa_exception_expires_at: '2026-12-12T08:00:00Z',
+  },
+});
+assert.equal(r8.status, 'ready', 'Test 8 Failed');
+console.log('  ✓ PASS: Production mode permits AAL1 when DB reports active non-expired exception');
+
+// Test 9: Production mode rejects expired DB temporary MFA exception
+const r9 = mockResolveAuthGate({
+  session: dummySession,
+  isDev: false,
+  assuranceLevel: 'aal1',
+  hasVerifiedTotp: false,
+  mfaEndpointsAvailable: true,
+  nowMs: Date.parse('2026-12-12T08:00:01Z'),
+  dbMfaStatus: {
+    aal_sufficient: true,
+    temporary_mfa_exception_active: true,
+    temporary_mfa_exception_expires_at: '2026-12-12T08:00:00Z',
+  },
+});
+assert.equal(r9.status, 'mfa-enrollment-required', 'Test 9 Failed');
+console.log('  ✓ PASS: Production mode blocks AAL1 once temporary exception has expired');
+
+// Test 10: Production mode enforces MFA when DB reports no exception (other admin / ordinary user)
+const r10 = mockResolveAuthGate({
+  session: dummySession,
+  isDev: false,
+  assuranceLevel: 'aal1',
+  hasVerifiedTotp: false,
+  mfaEndpointsAvailable: true,
+  nowMs,
+  dbMfaStatus: {
+    aal_sufficient: false,
+    temporary_mfa_exception_active: false,
+    temporary_mfa_exception_expires_at: null,
+  },
+});
+assert.equal(r10.status, 'mfa-enrollment-required', 'Test 10 Failed');
+console.log('  ✓ PASS: Production mode enforces mandatory MFA for all non-exempt accounts');
+
+console.log('\nALL 10 FRONTEND AUTH GATE TESTS PASSED! ✓\n');
