@@ -35,7 +35,7 @@ export function parsePublicLocation(
   const hashPath = (hashPathRaw || '').replace(/\/+$/, '');
   const hashParams = new URLSearchParams(hashQueryRaw);
 
-  // 1. Canonical /track/{opaque_token} or /track
+  // 1. Canonical /track/{opaque_token} or /track (manual lookup)
   if (cleanPath === '/track' || cleanPath.startsWith('/track/')) {
     const pathToken = cleanPath.startsWith('/track/')
       ? safeDecode(cleanPath.slice('/track/'.length))
@@ -44,8 +44,19 @@ export function parsePublicLocation(
     const token = pathToken || queryToken;
     const canonical = token ? `/track/${encodeURIComponent(token)}` : '/track';
     const needsNormalize = Boolean(queryToken && !pathToken);
+    const branchRef = !token
+      ? (searchParams.get('b') || searchParams.get('branch') || '').trim()
+      : '';
+    const ticketNumber = !token
+      ? (searchParams.get('ticket') || searchParams.get('queue') || '').trim()
+      : '';
     return {
-      route: { kind: 'track', token },
+      route: {
+        kind: 'track',
+        token,
+        ...(branchRef ? { branchRef } : {}),
+        ...(ticketNumber ? { ticketNumber } : {}),
+      },
       canonicalPath: needsNormalize ? canonical : null,
     };
   }

@@ -20,6 +20,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import crypto from 'node:crypto';
 import { getSupabaseFunctionUrl } from './lib/env.ts';
+import { assertRemoteTestingAllowed } from './lib/remoteTestGuard.ts';
+
+assertRemoteTestingAllowed('test-phase06-qr-and-feedback', { writes: true });
 
 const PUBLIC_TRACK_EDGE_URL = getSupabaseFunctionUrl('public-queue-track');
 

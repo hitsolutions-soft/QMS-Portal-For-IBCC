@@ -1,5 +1,6 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import {
+  ScrollText,
   ShieldCheck,
   Filter,
   Activity,
@@ -7,24 +8,51 @@ import {
   Download,
   Eye,
   LockKeyhole,
+  CheckCircle2,
+  AlertTriangle,
 } from 'lucide-react';
 import type { AuditLog, Branch } from '../lib/types';
 import { Badge } from '../components/common/Badge';
 import { SearchInput } from '../components/common/SearchInput';
 import { EmptyState } from '../components/common/EmptyState';
+import { StatCard } from '../components/common/StatCard';
+import { PageHeader } from '../components/common/PageHeader';
 
 interface AuditLogsProps {
   logs: AuditLog[];
   branches: Branch[];
   hasGlobalAccess: boolean;
+  selectedBranchId?: string | null;
   onSelectLog: (log: AuditLog) => void;
 }
 
-export function AuditLogs({ logs, branches, hasGlobalAccess, onSelectLog }: AuditLogsProps) {
+export function AuditLogs({
+  logs,
+  branches,
+  hasGlobalAccess,
+  selectedBranchId,
+  onSelectLog,
+}: AuditLogsProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'success' | 'denied' | 'failure'>('all');
   const [resourceFilter, setResourceFilter] = useState('all');
-  const [branchFilter, setBranchFilter] = useState('all');
+  const [branchFilter, setBranchFilter] = useState<string>(selectedBranchId || 'all');
+
+  useEffect(() => {
+    setBranchFilter(selectedBranchId || 'all');
+  }, [selectedBranchId]);
+
+  const outcomeCounts = useMemo(() => {
+    let success = 0;
+    let denied = 0;
+    let failure = 0;
+    for (const l of logs) {
+      if (l.outcome === 'success') success += 1;
+      else if (l.outcome === 'denied') denied += 1;
+      else failure += 1;
+    }
+    return { total: logs.length, success, denied, failure };
+  }, [logs]);
 
   const filteredLogs = useMemo(() => {
     return logs.filter((log) => {
@@ -71,7 +99,7 @@ export function AuditLogs({ logs, branches, hasGlobalAccess, onSelectLog }: Audi
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `qms_audit_logs_${Date.now()}.csv`);
+    link.setAttribute('download', `qms_system_logs_${Date.now()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -84,21 +112,84 @@ export function AuditLogs({ logs, branches, hasGlobalAccess, onSelectLog }: Audi
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `qms_audit_logs_${Date.now()}.json`);
+    link.setAttribute('download', `qms_system_logs_${Date.now()}.json`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   }
 
+  function formatActionLabel(action: string): string {
+    return action
+      .replaceAll('.', ' ')
+      .replaceAll('_', ' ')
+      .replace(/^\w/, (c) => c.toUpperCase())
+      .replace(/\b(qr|ip|id)\b/gi, (m) => m.toUpperCase());
+  }
+
+  function formatResourceLabel(resource: string): string {
+    return resource
+      .replaceAll('_', ' ')
+      .replace(/^\w/, (c) => c.toUpperCase());
+  }
+
+  const attentionCount = outcomeCounts.denied + outcomeCounts.failure;
+
   return (
     <div className="module-container">
-      {/* Filtering Toolbar */}
+      <PageHeader
+        icon={<ScrollText size={20} />}
+        title="System Logs"
+        subtitle={
+          hasGlobalAccess
+            ? 'Administrative changes, branch setup events, and portal activity history'
+            : 'System activity records for your assigned branch scope'
+        }
+        actions={
+          <>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={exportCsv}>
+              <FileSpreadsheet size={14} /> Export CSV
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={exportJson}>
+              <Download size={14} /> Export JSON
+            </button>
+          </>
+        }
+      />
+
+      {/* System Logs Summary KPIs (3-card layout) */}
+      <div className="metric-grid-3">
+        <StatCard
+          label="Total Events"
+          value={String(outcomeCounts.total)}
+          detail="Recorded administrative activity"
+          icon={<ScrollText size={18} />}
+          tone="blue"
+          accent="blue"
+        />
+        <StatCard
+          label="Successful Actions"
+          value={String(outcomeCounts.success)}
+          detail="Completed administrative operations"
+          icon={<CheckCircle2 size={18} />}
+          tone="green"
+        />
+        <StatCard
+          label="Denied / Failed"
+          value={String(attentionCount)}
+          detail={`${outcomeCounts.denied} denied · ${outcomeCounts.failure} failed`}
+          icon={<AlertTriangle size={18} />}
+          tone={attentionCount > 0 ? 'amber' : 'slate'}
+          accent={attentionCount > 0 ? 'amber' : 'none'}
+        />
+      </div>
+
+      {/* Filter Strip */}
       <div className="toolbar-card">
         <div className="toolbar-left">
           <SearchInput
             value={searchQuery}
             onChange={setSearchQuery}
-            placeholder="Search action, resource, actor UUID…"
+            placeholder="Search events, resource, or actor…"
             className="filter-search"
           />
 
@@ -106,7 +197,7 @@ export function AuditLogs({ logs, branches, hasGlobalAccess, onSelectLog }: Audi
             <Filter size={14} className="filter-icon" />
             <select
               value={outcomeFilter}
-              onChange={(e) => setOutcomeFilter(e.target.value as any)}
+              onChange={(e) => setOutcomeFilter(e.target.value as 'all' | 'success' | 'denied' | 'failure')}
               className="toolbar-select"
             >
               <option value="all">All Outcomes</option>
@@ -149,12 +240,9 @@ export function AuditLogs({ logs, branches, hasGlobalAccess, onSelectLog }: Audi
         </div>
 
         <div className="toolbar-right">
-          <button className="btn btn-secondary btn-sm" onClick={exportCsv} title="Export CSV">
-            <FileSpreadsheet size={14} /> Export CSV
-          </button>
-          <button className="btn btn-secondary btn-sm" onClick={exportJson} title="Export JSON">
-            <Download size={14} /> Export JSON
-          </button>
+          <span className="record-count">
+            SHOWING {filteredLogs.length} OF {logs.length}
+          </span>
         </div>
       </div>
 
@@ -162,26 +250,38 @@ export function AuditLogs({ logs, branches, hasGlobalAccess, onSelectLog }: Audi
       <section className="panel directory-panel">
         <div className="panel-heading">
           <div>
-            <h2>Immutable Head Office Audit Trail</h2>
-            <p>
-              {hasGlobalAccess
-                ? 'Organization-wide administrative, authentication, and security events'
-                : 'Audit records permitted by branch-manager scope'}
-            </p>
+            <h2>Activity Log</h2>
+            <p>Select any entry to inspect full event details and metadata</p>
           </div>
-          <span className="record-count">
-            SHOWING {filteredLogs.length} OF {logs.length}
-          </span>
         </div>
 
         {filteredLogs.length === 0 ? (
           <EmptyState
             icon={<ShieldCheck size={28} />}
-            title="No audit logs match criteria"
+            title={logs.length === 0 ? 'No system logs recorded yet' : 'No system logs match criteria'}
             text={
               logs.length === 0
-                ? 'No audit events recorded yet.'
-                : `No events match the active filters or search query "${searchQuery}".`
+                ? 'Immutable administrative, security, and branch audit events will appear here automatically.'
+                : searchQuery
+                ? `No events match "${searchQuery}" under the active filters.`
+                : 'No events match the selected outcome, resource, or branch scope filters.'
+            }
+            action={
+              logs.length > 0 &&
+              (searchQuery || outcomeFilter !== 'all' || resourceFilter !== 'all' || branchFilter !== 'all') ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setOutcomeFilter('all');
+                    setResourceFilter('all');
+                    setBranchFilter('all');
+                  }}
+                >
+                  Reset Filters
+                </button>
+              ) : undefined
             }
           />
         ) : (
@@ -189,28 +289,27 @@ export function AuditLogs({ logs, branches, hasGlobalAccess, onSelectLog }: Audi
             <table>
               <thead>
                 <tr>
-                  <th>ACTION / EVENT</th>
-                  <th>OUTCOME</th>
-                  <th>RESOURCE</th>
-                  <th>SCOPE</th>
-                  <th>ACTOR</th>
-                  <th>TIMESTAMP</th>
-                  <th>DETAILS</th>
+                  <th>Event</th>
+                  <th>Outcome</th>
+                  <th>Resource</th>
+                  <th>Branch</th>
+                  <th>Actor</th>
+                  <th>Timestamp (PKT)</th>
+                  <th className="col-right">Details</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredLogs.map((log) => {
                   const br = log.branch_id ? branches.find((b) => b.id === log.branch_id) : null;
                   return (
-                    <tr key={log.id} onClick={() => onSelectLog(log)}>
+                    <tr key={log.id} className="clickable-row" onClick={() => onSelectLog(log)}>
                       <td>
                         <div className="event-cell">
                           <span className={`activity-indicator ${log.outcome}`}>
                             <Activity size={13} />
                           </span>
                           <div>
-                            <strong>{log.action.replaceAll('.', ' ')}</strong>
-                            <span className="sub-id">{log.action}</span>
+                            <strong title={log.action}>{formatActionLabel(log.action)}</strong>
                           </div>
                         </div>
                       </td>
@@ -224,6 +323,7 @@ export function AuditLogs({ logs, branches, hasGlobalAccess, onSelectLog }: Audi
                               ? 'amber'
                               : 'red'
                           }
+                          dot
                         >
                           {log.outcome}
                         </Badge>
@@ -231,43 +331,44 @@ export function AuditLogs({ logs, branches, hasGlobalAccess, onSelectLog }: Audi
 
                       <td>
                         <div className="resource-cell">
-                          <span className="resource-tag">{log.resource_type}</span>
-                          {log.resource_id && (
-                            <span className="sub-id mono">{log.resource_id.slice(0, 10)}…</span>
-                          )}
+                          <span className="resource-tag">{formatResourceLabel(log.resource_type)}</span>
                         </div>
                       </td>
 
                       <td>
                         {br ? (
-                          <span className="code-pill" title={br.name}>
+                          <span className="code-pill" title={`${br.name} (${br.code})`}>
                             {br.code}
                           </span>
                         ) : log.branch_id ? (
                           <span className="code-pill mono">{log.branch_id.slice(0, 8)}…</span>
                         ) : (
-                          <span className="global-scope-pill">Global HO</span>
+                          <span className="global-scope-pill">Head Office</span>
                         )}
                       </td>
 
                       <td>
                         <span className="actor-cell mono">
-                          {log.actor_user_id ? `${log.actor_user_id.slice(0, 8)}…` : 'system'}
+                          {log.actor_user_id ? `${log.actor_user_id.slice(0, 8)}…` : 'System'}
                         </span>
                       </td>
 
                       <td>
                         <time className="audit-time">
-                          {new Date(log.created_at).toLocaleString([], {
-                            dateStyle: 'short',
-                            timeStyle: 'short',
+                          {new Date(log.created_at).toLocaleString('en-US', {
+                            timeZone: 'Asia/Karachi',
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
                           })}
                         </time>
                       </td>
 
-                      <td>
+                      <td className="col-right">
                         <button
-                          className="button button-secondary small-btn"
+                          type="button"
+                          className="btn btn-secondary btn-sm"
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectLog(log);
@@ -286,7 +387,7 @@ export function AuditLogs({ logs, branches, hasGlobalAccess, onSelectLog }: Audi
 
         <div className="panel-footnote">
           <LockKeyhole size={14} />
-          Append-only guarantee: PostgreSQL triggers block UPDATE and DELETE operations on <code>public.audit_logs</code>.
+          <span>System logs are read-only and retained for administrative audit review.</span>
         </div>
       </section>
     </div>

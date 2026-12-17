@@ -72,9 +72,26 @@ export function PublicApp({ standaloneMode = true }: PublicAppProps) {
     navigatePublic(clean ? `/track/${encodeURIComponent(clean)}` : '/track');
   }
 
-  function handleGoFeedback(branchCode?: string | null) {
-    const qs = branchCode ? `?b=${encodeURIComponent(branchCode)}` : '';
-    navigatePublic(`/feedback${qs}`);
+  function handleNavigateManual(branchCode: string, ticketNumber: string) {
+    const cleanTicket = ticketNumber.trim().toUpperCase();
+    if (!cleanTicket) {
+      navigatePublic('/track');
+      return;
+    }
+    const params = new URLSearchParams();
+    if (branchCode.trim()) {
+      params.set('b', branchCode.trim());
+    }
+    params.set('ticket', cleanTicket);
+    navigatePublic(`/track?${params.toString()}`);
+  }
+
+  function handleGoFeedback(branchCode?: string | null, ticketNumber?: string | null) {
+    const params = new URLSearchParams();
+    if (branchCode?.trim()) params.set('b', branchCode.trim());
+    if (ticketNumber?.trim()) params.set('ticket', ticketNumber.trim());
+    const qs = params.toString();
+    navigatePublic(qs ? `/feedback?${qs}` : '/feedback');
   }
 
   return (
@@ -102,7 +119,10 @@ export function PublicApp({ standaloneMode = true }: PublicAppProps) {
         <PublicQueueTrackPage
           lang={lang}
           token={route.kind === 'track' ? route.token : ''}
+          manualBranchRef={route.kind === 'track' ? route.branchRef ?? '' : ''}
+          manualTicketNumber={route.kind === 'track' ? route.ticketNumber ?? '' : ''}
           onNavigateToken={handleNavigateToken}
+          onNavigateManual={handleNavigateManual}
           onGoFeedback={handleGoFeedback}
         />
       ) : route.kind === 'feedback' ? (

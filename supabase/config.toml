@@ -25,3 +25,30 @@ enable_confirmations = true
 
 [functions.admin-invite-user]
 verify_jwt = true
+
+[functions.branch-activate]
+verify_jwt = false
+
+[functions.branch-revoke]
+verify_jwt = false
+
+[functions.branch-rotate-key]
+verify_jwt = false
+
+[functions.branch-feedback-sync]
+verify_jwt = false
+
+[functions.branch-sync-ingest]
+verify_jwt = false
+
+[functions.branch-sync-watermarks]
+verify_jwt = false
+
+[functions.public-queue-track]
+verify_jwt = false
+
+[functions.public-feedback-config]
+verify_jwt = false
+
+[functions.public-feedback-submit]
+verify_jwt = false

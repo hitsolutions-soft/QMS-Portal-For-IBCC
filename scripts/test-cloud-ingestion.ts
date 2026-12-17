@@ -19,6 +19,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { getSupabaseAuthIssuer, getSupabaseFunctionUrl } from './lib/env.ts';
+import { assertRemoteTestingAllowed } from './lib/remoteTestGuard.ts';
+
+assertRemoteTestingAllowed('test-cloud-ingestion', { writes: true });
 
 interface TestResult {
   suite: string;

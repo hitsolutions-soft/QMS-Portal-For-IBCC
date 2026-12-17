@@ -7,7 +7,7 @@ function runRemoteSql(sql: string): any[] {
   const tempPath = join(tmpdir(), `qms_secdef_${Date.now()}_${Math.random().toString(36).slice(2)}.sql`);
   try {
     writeFileSync(tempPath, sql, 'utf8');
-    const stdout = execSync(`npx supabase db query --remote --yes -f "${tempPath}"`, {
+    const stdout = execSync(`npx supabase db query --remote --read-only --output-format json -f "${tempPath}"`, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });

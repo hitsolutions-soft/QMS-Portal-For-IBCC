@@ -18,6 +18,9 @@ import { execSync } from 'node:child_process';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { assertRemoteTestingAllowed } from './lib/remoteTestGuard.ts';
+
+assertRemoteTestingAllowed('test-phase05-analytics', { writes: true });
 
 interface TestResult {
   suite: string;

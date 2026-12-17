@@ -55,22 +55,14 @@ Deno.serve(async (request: Request) => {
   const { data: userData, error: userError } = await callerClient.auth.getUser();
   if (userError || !userData.user) return reply(401, { error: 'Authentication required.' }, origin);
 
-  const { data: assurance, error: assuranceError } = await callerClient.auth.mfa.getAuthenticatorAssuranceLevel();
-
-  // In development mode on the dedicated development project, allow AAL1 sessions.
-  // In production, AAL2 is strictly mandatory.
-  const isDedicatedDevProject =
-    supabaseUrl.includes('cqihgaxxpyrhuxbdldhw') ||
-    supabaseUrl.includes('127.0.0.1') ||
-    supabaseUrl.includes('localhost') ||
-    Deno.env.get('ENVIRONMENT') === 'development';
-
-  const isAssuranceSufficient = isDedicatedDevProject
-    ? (assurance?.currentLevel === 'aal2' || assurance?.currentLevel === 'aal1')
-    : (!assuranceError && assurance?.currentLevel === 'aal2');
-
-  if (!isAssuranceSufficient) {
-    return reply(403, { error: 'A verified MFA session is required.' }, origin);
+  const { data: callerProfile, error: profileError } = await adminClient
+    .from('profiles')
+    .select('is_active')
+    .eq('id', userData.user.id)
+    .maybeSingle();
+  if (profileError) return reply(500, { error: 'Could not verify administrator account status.' }, origin);
+  if (!callerProfile?.is_active) {
+    return reply(403, { error: 'Administrator account is inactive.' }, origin);
   }
 
   const { data: callerRoles, error: rolesError } = await adminClient

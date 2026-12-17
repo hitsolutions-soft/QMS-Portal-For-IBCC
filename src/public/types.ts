@@ -4,12 +4,14 @@ export type LocaleMap = Record<string, string>;
 
 export type PublicRoute =
   | { kind: 'home' }
-  | { kind: 'track'; token: string }
+  | { kind: 'track'; token: string; branchRef?: string; ticketNumber?: string }
   | { kind: 'feedback'; branchRef: string; questionnaireCode: string; ticketNumber: string; token: string }
   | { kind: 'not-found' };
 
 export interface PublicQueueStatus {
   found: boolean;
+  lookup_mode?: 'token' | 'manual' | null;
+  code?: string | null;
   ticket_number: string | null;
   status: string | null;
   priority?: string | null;
@@ -39,6 +41,11 @@ export interface PublicQueueStatus {
 export interface ActiveBranchOption {
   branch_code: string;
   branch_name: string;
+}
+
+export interface ActiveBranchesResult {
+  branches: ActiveBranchOption[];
+  error?: string;
 }
 
 export type FeedbackQuestionType =

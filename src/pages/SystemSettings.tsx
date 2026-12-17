@@ -1,17 +1,15 @@
-import { useState } from 'react';
 import {
-  ShieldCheck,
-  Lock,
-  Database,
-  KeyRound,
+  Settings,
+  Clock,
+  Globe,
+  Building2,
   FileText,
-  Server,
-  RefreshCw,
-  CheckCircle2,
+  UserCheck,
 } from 'lucide-react';
 import type { PortalAccess, PortalRole } from '../lib/types';
-import { canConfigureSecurity } from '../lib/permissions';
-import { Badge } from '../components/common/Badge';
+import { canConfigureSecurity, roleLabels } from '../lib/permissions';
+import { StatCard } from '../components/common/StatCard';
+import { PageHeader } from '../components/common/PageHeader';
 
 interface SystemSettingsProps {
   access: PortalAccess;
@@ -21,245 +19,155 @@ interface SystemSettingsProps {
 
 export function SystemSettings({ access, roles, sessionEmail }: SystemSettingsProps) {
   const isSuperAdmin = canConfigureSecurity(roles);
-  const [runningDiag, setRunningDiag] = useState(false);
-  const [diagResults, setDiagResults] = useState<{
-    tested: boolean;
-    rls: boolean;
-    privileges: boolean;
-    audit: boolean;
-    aal: string;
-  } | null>(null);
-
-  function runDiagnostics() {
-    setRunningDiag(true);
-    setTimeout(() => {
-      setDiagResults({
-        tested: true,
-        rls: true,
-        privileges: true,
-        audit: true,
-        aal: import.meta.env.DEV ? 'AAL1 (Dev Permitted)' : 'AAL2 (Enforced)',
-      });
-      setRunningDiag(false);
-    }, 800);
-  }
+  const primaryRoleLabel = roles[0] ? roleLabels[roles[0]] : 'Head Office Staff';
+  const activeBranchCount = access.branches.filter((b) => b.status === 'active').length;
 
   return (
     <div className="module-container">
-      {/* Security Status Card */}
-      <section className="panel security-overview-panel">
-        <div className="panel-heading">
-          <div>
-            <h2>Central Security Posture &amp; Compliance</h2>
-            <p>Verification of database policies, MFA boundaries, and isolation guarantees</p>
-          </div>
-          <span className="mfa-chip">
-            <ShieldCheck size={14} /> {import.meta.env.DEV ? 'DEV SESSION · AAL1' : 'AAL2 MANDATORY'}
-          </span>
-        </div>
+      <PageHeader
+        icon={<Settings size={20} />}
+        title="Settings"
+        subtitle="IBCC Head Office operational policies, branch scope, and account overview"
+      />
 
-        <div className="security-badges-grid">
-          <div className="sec-item">
-            <div className="sec-icon green">
-              <ShieldCheck size={20} />
-            </div>
-            <div>
-              <strong>Row-Level Security (RLS)</strong>
-              <span>FORCED on all 5 public portal tables</span>
-            </div>
-            <Badge variant="green">ENFORCED</Badge>
-          </div>
+      {/* Essential Policy Summary */}
+      <div className="metric-grid-3">
+        <StatCard
+          label="Service Wait Target"
+          value="15 min"
+          detail="Standard maximum citizen wait threshold"
+          icon={<Clock size={18} />}
+          tone="blue"
+          accent="blue"
+        />
+        <StatCard
+          label="Operating Timezone"
+          value="PKT (UTC+5)"
+          detail="Asia/Karachi operational calendar"
+          icon={<Globe size={18} />}
+          tone="teal"
+          compactValue
+        />
+        <StatCard
+          label="Branch Network Scope"
+          value={`${access.branches.length} Branches`}
+          detail={`${activeBranchCount} active in registry`}
+          icon={<Building2 size={18} />}
+          tone="slate"
+          compactValue
+        />
+      </div>
 
-          <div className="sec-item">
-            <div className="sec-icon blue">
-              <Lock size={20} />
-            </div>
-            <div>
-              <strong>Client Table Privileges</strong>
-              <span>SELECT-only granted to authenticated users</span>
-            </div>
-            <Badge variant="blue">SELECT-ONLY</Badge>
-          </div>
-
-          <div className="sec-item">
-            <div className="sec-icon violet">
-              <Database size={20} />
-            </div>
-            <div>
-              <strong>Immutable Audit Trail</strong>
-              <span>UPDATE/DELETE rejected by triggers</span>
-            </div>
-            <Badge variant="violet">APPEND-ONLY</Badge>
-          </div>
-
-          <div className="sec-item">
-            <div className="sec-icon amber">
-              <KeyRound size={20} />
-            </div>
-            <div>
-              <strong>Authentication Assurance (AAL)</strong>
-              <span>{import.meta.env.DEV ? 'AAL1 Dev Allowance' : 'Mandatory TOTP MFA (AAL2)'}</span>
-            </div>
-            <Badge variant={import.meta.env.DEV ? 'amber' : 'green'}>
-              {import.meta.env.DEV ? 'DEV AAL1' : 'AAL2 STRICT'}
-            </Badge>
-          </div>
-        </div>
-
-        <div className="diag-trigger-bar">
-          <button
-            className="btn btn-primary"
-            onClick={runDiagnostics}
-            disabled={runningDiag}
-          >
-            {runningDiag ? (
-              <>
-                <RefreshCw size={15} className="spin" /> Verifying Security Boundaries…
-              </>
-            ) : (
-              <>
-                <ShieldCheck size={15} /> Run In-Portal Security Self-Test
-              </>
-            )}
-          </button>
-          <span className="diag-note">
-            Automated regression suite: 29 of 29 security unit tests passing in CI/CD pipeline.
-          </span>
-        </div>
-
-        {diagResults && (
-          <div className="diag-results-box">
-            <h4>Live Diagnostic Output:</h4>
-            <ul>
-              <li>
-                <CheckCircle2 size={14} className="text-green" /> PostgreSQL RLS policy verification: <strong>PASSED (5/5 tables verified)</strong>
-              </li>
-              <li>
-                <CheckCircle2 size={14} className="text-green" /> Browser table privilege isolation: <strong>PASSED (Browser cannot write to tables)</strong>
-              </li>
-              <li>
-                <CheckCircle2 size={14} className="text-green" /> Audit log immutability triggers: <strong>PASSED (Trigger reject active)</strong>
-              </li>
-              <li>
-                <CheckCircle2 size={14} className="text-green" /> Authenticator Assurance Level: <strong>PASSED ({diagResults.aal})</strong>
-              </li>
-            </ul>
-          </div>
-        )}
-      </section>
-
-      {/* 2-column Configuration Layout */}
+      {/* 2-Column Operational Policies & Account Summary */}
       <div className="content-grid">
-        {/* Environment Configuration */}
         <section className="panel">
           <div className="panel-heading">
             <div>
-              <h2>Environment &amp; Infrastructure</h2>
-              <p>Deployment topology and connectivity parameters</p>
-            </div>
-            <Server size={16} className="text-muted" />
-          </div>
-
-          <div className="settings-table-wrap">
-            <div className="setting-row">
-              <div>
-                <strong>Portal Version</strong>
-                <span>Application release version</span>
-              </div>
-              <span className="mono">v0.1.0-complete</span>
-            </div>
-
-            <div className="setting-row">
-              <div>
-                <strong>Active Operator</strong>
-                <span>Authenticated administrator email</span>
-              </div>
-              <span className="mono">{sessionEmail}</span>
-            </div>
-
-            <div className="setting-row">
-              <div>
-                <strong>Branch Network Scope</strong>
-                <span>Registered nodes in scope</span>
-              </div>
-              <span className="mono">{access.branches.length} Registered ({isSuperAdmin ? 'Full Admin Authority' : 'Read-Only Policy'})</span>
-            </div>
-
-            <div className="setting-row">
-              <div>
-                <strong>Client Session Storage</strong>
-                <span>Workstation credential persistence</span>
-              </div>
-              <span className="mono">window.sessionStorage (Tab-scoped)</span>
-            </div>
-
-            <div className="setting-row">
-              <div>
-                <strong>Backend Endpoint</strong>
-                <span>Central Supabase cloud API</span>
-              </div>
-              <span className="mono tiny-text">{import.meta.env.VITE_SUPABASE_URL || 'Configured'}</span>
-            </div>
-
-            <div className="setting-row">
-              <div>
-                <strong>Branch Edge Synchronization</strong>
-                <span>Local branch database ingestion state</span>
-              </div>
-              <Badge variant="amber">Awaiting Node Connections</Badge>
-            </div>
-          </div>
-        </section>
-
-        {/* Operational Policies */}
-        <section className="panel">
-          <div className="panel-heading">
-            <div>
-              <h2>Governance &amp; Retention Policies</h2>
-              <p>Organizational thresholds and operational standards</p>
+              <h2>Operational Policies</h2>
+              <p>Organization-wide queue service standards and retention rules</p>
             </div>
             <FileText size={16} className="text-muted" />
           </div>
 
-          <div className="settings-table-wrap">
+          <div className="settings-table-wrap" style={{ flex: 1 }}>
             <div className="setting-row">
               <div>
-                <strong>Target SLA Service Duration</strong>
-                <span>Standard maximum customer counter duration</span>
+                <strong>Target Citizen Wait Time</strong>
+                <span>Maximum wait duration before SLA alert</span>
               </div>
-              <span className="mono">15 minutes / citizen</span>
+              <span className="mono">15 minutes</span>
             </div>
 
             <div className="setting-row">
               <div>
-                <strong>Audit Record Retention</strong>
-                <span>Regulatory minimum retention duration</span>
+                <strong>Branch Heartbeat Threshold</strong>
+                <span>Time window used to classify Online vs. Offline branches</span>
               </div>
-              <span className="mono">7 Years (Immutable)</span>
+              <span className="mono">45 seconds (5 s heartbeat)</span>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <strong>Default Regional Timezone</strong>
+                <span>Operational date used for daily counts and reports</span>
+              </div>
+              <span className="mono">Asia/Karachi (PKT)</span>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <strong>Public QR Tracking Link Expiry</strong>
+                <span>Validity duration for citizen receipt tracking links</span>
+              </div>
+              <span className="mono">4 hours</span>
             </div>
 
             <div className="setting-row">
               <div>
                 <strong>Session Inactivity Timeout</strong>
-                <span>Automatic logout for unattended terminals</span>
+                <span>Automatic sign-out for unattended workstations</span>
               </div>
               <span className="mono">30 minutes</span>
             </div>
 
             <div className="setting-row">
               <div>
-                <strong>Default Regional Timezone</strong>
-                <span>Head Office default synchronization time</span>
+                <strong>Audit Log Retention</strong>
+                <span>Minimum administrative record retention period</span>
               </div>
-              <span className="mono">Asia/Karachi (PKT, UTC+5)</span>
+              <span className="mono">7 years</span>
+            </div>
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Account &amp; Portal Overview</h2>
+              <p>Current Head Office operator profile and scope</p>
+            </div>
+            <UserCheck size={16} className="text-muted" />
+          </div>
+
+          <div className="settings-table-wrap" style={{ flex: 1 }}>
+            <div className="setting-row">
+              <div>
+                <strong>Signed-in Account</strong>
+                <span>Active Head Office portal user</span>
+              </div>
+              <span className="mono">{sessionEmail}</span>
             </div>
 
             <div className="setting-row">
               <div>
-                <strong>QR Public Token Lifetime</strong>
-                <span>Citizen queue tracking link expiration</span>
+                <strong>Assigned Role</strong>
+                <span>Portal permission tier</span>
               </div>
-              <span className="mono">4 Hours</span>
+              <span className="mono">{primaryRoleLabel}</span>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <strong>Administrative Authority</strong>
+                <span>Branch and user configuration capability</span>
+              </div>
+              <span className="mono">{isSuperAdmin ? 'Full Administration' : 'Standard Access'}</span>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <strong>Branches in Scope</strong>
+                <span>Registered IBCC branches visible to this account</span>
+              </div>
+              <span className="mono">{access.branches.length} registered</span>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <strong>Portal Edition</strong>
+                <span>IBCC Head Office QMS Portal</span>
+              </div>
+              <span className="mono">v0.1.0</span>
             </div>
           </div>
         </section>

@@ -3,23 +3,34 @@ import {
   AlertTriangle,
   Building2,
   Clock3,
+  Hash,
+  KeyRound,
   Layers,
   ListOrdered,
   MessageSquareHeart,
   QrCode,
   Radio,
   RefreshCw,
+  Search,
   Users,
 } from 'lucide-react';
-import { fetchPublicQueueTracking } from '../api';
+import {
+  fetchActiveBranchesResult,
+  fetchPublicQueueTracking,
+  fetchPublicQueueTrackingByNumber,
+  isValidPublicTicketNumber,
+} from '../api';
 import { PUBLIC_DICT } from '../i18n';
-import type { PublicLang, PublicQueueStatus } from '../types';
+import type { ActiveBranchOption, PublicLang, PublicQueueStatus } from '../types';
 
 interface PublicQueueTrackPageProps {
   lang: PublicLang;
   token: string;
+  manualBranchRef?: string;
+  manualTicketNumber?: string;
   onNavigateToken: (nextToken: string) => void;
-  onGoFeedback: (branchCode?: string | null) => void;
+  onNavigateManual: (branchCode: string, ticketNumber: string) => void;
+  onGoFeedback: (branchCode?: string | null, ticketNumber?: string | null) => void;
 }
 
 const POLL_INTERVAL_MS = 8_000;
@@ -28,11 +39,23 @@ const TERMINAL_STATUSES = new Set(['completed', 'cancelled', 'cleared']);
 export function PublicQueueTrackPage({
   lang,
   token,
+  manualBranchRef = '',
+  manualTicketNumber = '',
   onNavigateToken,
+  onNavigateManual,
   onGoFeedback,
 }: PublicQueueTrackPageProps) {
   const t = PUBLIC_DICT[lang];
+
+  const [branches, setBranches] = useState<ActiveBranchOption[]>([]);
+  const [loadingBranches, setLoadingBranches] = useState(false);
+  const [branchLoadError, setBranchLoadError] = useState('');
+  const [selectedBranchCode, setSelectedBranchCode] = useState(manualBranchRef);
+  const [ticketInput, setTicketInput] = useState(manualTicketNumber);
   const [inputToken, setInputToken] = useState(token);
+  const [lookupMode, setLookupMode] = useState<'manual' | 'token'>('manual');
+  const [lookupError, setLookupError] = useState('');
+
   const [data, setData] = useState<PublicQueueStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
@@ -40,11 +63,50 @@ export function PublicQueueTrackPage({
     typeof document === 'undefined' ? true : document.visibilityState === 'visible',
   );
 
+  const isDirectTokenView = Boolean(token);
+  const isManualResultView = !token && Boolean(manualTicketNumber);
+  const isResultView = isDirectTokenView || isManualResultView;
+
   useEffect(() => {
     setInputToken(token);
   }, [token]);
 
-  const loadTicket = useCallback(async (tok: string, silent = false) => {
+  useEffect(() => {
+    if (manualBranchRef) {
+      setSelectedBranchCode(manualBranchRef);
+    }
+    setTicketInput(manualTicketNumber);
+  }, [manualBranchRef, manualTicketNumber]);
+
+  // Dynamically discover active registered branches for the manual lookup form
+  useEffect(() => {
+    if (token) return;
+    let active = true;
+    setLoadingBranches(true);
+    setBranchLoadError('');
+
+    void fetchActiveBranchesResult()
+      .then((res) => {
+        if (!active) return;
+        setBranches(res.branches);
+        if (res.error) {
+          setBranchLoadError(res.error);
+        } else if (res.branches.length === 0) {
+          setBranchLoadError(t.noBranchesError);
+        } else if (res.branches.length === 1 && !manualBranchRef) {
+          setSelectedBranchCode(res.branches[0].branch_code);
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingBranches(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [token, manualBranchRef, t.noBranchesError]);
+
+  const loadByToken = useCallback(async (tok: string, silent = false) => {
     const clean = tok.trim();
     if (!clean) {
       setData(null);
@@ -60,44 +122,107 @@ export function PublicQueueTrackPage({
     }
   }, []);
 
+  const loadByNumber = useCallback(
+    async (branchRef: string, ticketNum: string, silent = false) => {
+      const cleanTicket = ticketNum.trim();
+      if (!cleanTicket) {
+        setData(null);
+        return;
+      }
+      if (!silent) setLoading(true);
+      try {
+        const result = await fetchPublicQueueTrackingByNumber(branchRef, cleanTicket);
+        setData(result);
+        setLastRefreshed(new Date());
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     if (token) {
-      void loadTicket(token, false);
+      void loadByToken(token, false);
+    } else if (manualTicketNumber) {
+      void loadByNumber(manualBranchRef, manualTicketNumber, false);
     } else {
       setData(null);
     }
-  }, [token, loadTicket]);
+  }, [token, manualBranchRef, manualTicketNumber, loadByToken, loadByNumber]);
 
-  // Track tab visibility for responsive, rate-limit-friendly near-real-time updates
+  const refreshActiveTicket = useCallback(
+    (silent: boolean) => {
+      if (token) {
+        void loadByToken(token, silent);
+      } else if (manualTicketNumber) {
+        void loadByNumber(manualBranchRef, manualTicketNumber, silent);
+      }
+    },
+    [token, manualBranchRef, manualTicketNumber, loadByToken, loadByNumber],
+  );
+
+  // Track tab visibility for rate-limit-friendly near-real-time updates
   useEffect(() => {
     function handleVisibility() {
       const visible = document.visibilityState === 'visible';
       setTabVisible(visible);
-      if (visible && token && data?.found && !TERMINAL_STATUSES.has(data.status || '')) {
-        void loadTicket(token, true);
+      if (visible && isResultView && data?.found && !TERMINAL_STATUSES.has(data.status || '')) {
+        refreshActiveTicket(true);
       }
     }
     document.addEventListener('visibilitychange', handleVisibility);
     return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [token, data?.found, data?.status, loadTicket]);
+  }, [isResultView, data?.found, data?.status, refreshActiveTicket]);
 
   // Near-real-time adaptive polling (every 8s while visible & active)
   useEffect(() => {
-    if (!token || !data?.found || !tabVisible) return;
+    if (!isResultView || !data?.found || !tabVisible) return;
     if (TERMINAL_STATUSES.has(data.status || '')) return;
 
     const timer = window.setInterval(() => {
-      void loadTicket(token, true);
+      refreshActiveTicket(true);
     }, POLL_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
-  }, [token, data?.found, data?.status, tabVisible, loadTicket]);
+  }, [isResultView, data?.found, data?.status, tabVisible, refreshActiveTicket]);
 
-  function handleLookupSubmit(e: FormEvent) {
+  function handleManualSubmit(e: FormEvent) {
     e.preventDefault();
+    setLookupError('');
+
+    const effectiveBranch =
+      selectedBranchCode.trim() || (branches.length === 1 ? branches[0].branch_code : '');
+    if (branches.length > 1 && !effectiveBranch) {
+      setLookupError(t.manualValidationBranch);
+      return;
+    }
+    if (branches.length > 0 && !effectiveBranch) {
+      setLookupError(t.manualValidationBranch);
+      return;
+    }
+
+    const cleanTicket = ticketInput.trim().toUpperCase();
+    if (!isValidPublicTicketNumber(cleanTicket)) {
+      setLookupError(t.manualValidationTicket);
+      return;
+    }
+
+    onNavigateManual(effectiveBranch, cleanTicket);
+  }
+
+  function handleTokenSubmit(e: FormEvent) {
+    e.preventDefault();
+    setLookupError('');
     const cleaned = inputToken.trim();
     if (!cleaned) return;
     onNavigateToken(cleaned);
+  }
+
+  function handleResetLookup() {
+    setLookupError('');
+    setInputToken('');
+    onNavigateToken('');
   }
 
   function getStatusLabel(status: string | null): string {
@@ -149,7 +274,7 @@ export function PublicQueueTrackPage({
 
   return (
     <div className="pub-track-wrap">
-      {!token && (
+      {!isResultView && (
         <section className="pub-card pub-lookup-card">
           <div className="pub-lookup-head">
             <div className="pub-option-icon pub-icon-teal">
@@ -162,59 +287,173 @@ export function PublicQueueTrackPage({
             </div>
           </div>
 
-          <form onSubmit={handleLookupSubmit} className="pub-lookup-form">
-            <label htmlFor="pub-token-input" className="pub-field-label">
-              {t.tokenLabel}
-            </label>
-            <div className="pub-lookup-row">
-              <input
-                id="pub-token-input"
-                type="text"
-                value={inputToken}
-                onChange={(e) => setInputToken(e.target.value)}
-                placeholder={t.tokenPlaceholder}
-                className="pub-input pub-mono"
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={128}
-              />
-              <button
-                type="submit"
-                className="pub-btn pub-btn-primary"
-                disabled={loading || !inputToken.trim()}
-              >
-                {loading ? <RefreshCw size={16} className="pub-spin" /> : t.trackBtn}
-              </button>
-            </div>
-          </form>
+          {lookupMode === 'manual' ? (
+            <form onSubmit={handleManualSubmit} className="pub-lookup-form" noValidate>
+              <div className="pub-field">
+                <label htmlFor="pub-track-branch-select" className="pub-field-label">
+                  <Building2 size={15} />
+                  <span>{t.manualBranchLabel}</span>
+                  <span className="pub-tag-req">{t.requiredTag}</span>
+                </label>
+                {loadingBranches ? (
+                  <div className="pub-inline-loading">
+                    <RefreshCw size={15} className="pub-spin" />
+                    <span>{t.loadingBranches}</span>
+                  </div>
+                ) : (
+                  <select
+                    id="pub-track-branch-select"
+                    value={selectedBranchCode}
+                    onChange={(e) => {
+                      setSelectedBranchCode(e.target.value);
+                      setLookupError('');
+                    }}
+                    className="pub-select"
+                    required
+                    disabled={branches.length === 0}
+                  >
+                    {branches.length !== 1 && (
+                      <option value="">{t.manualBranchPlaceholder}</option>
+                    )}
+                    {branches.map((b) => (
+                      <option key={b.branch_code} value={b.branch_code}>
+                        {b.branch_name} ({b.branch_code})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div className="pub-field">
+                <label htmlFor="pub-manual-ticket-input" className="pub-field-label">
+                  <Hash size={15} />
+                  <span>{t.manualTicketLabel}</span>
+                  <span className="pub-tag-req">{t.requiredTag}</span>
+                </label>
+                <div className="pub-lookup-row">
+                  <input
+                    id="pub-manual-ticket-input"
+                    type="text"
+                    value={ticketInput}
+                    onChange={(e) => {
+                      setTicketInput(e.target.value);
+                      setLookupError('');
+                    }}
+                    placeholder={t.manualTicketPlaceholder}
+                    className="pub-input pub-mono"
+                    autoComplete="off"
+                    spellCheck={false}
+                    maxLength={30}
+                  />
+                  <button
+                    type="submit"
+                    className="pub-btn pub-btn-primary"
+                    disabled={loading || loadingBranches || branches.length === 0}
+                  >
+                    {loading ? (
+                      <RefreshCw size={16} className="pub-spin" />
+                    ) : (
+                      <>
+                        <Search size={16} />
+                        <span>{t.manualLookupBtn}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {(lookupError || branchLoadError) && (
+                <div className="pub-form-error" role="alert">
+                  <AlertTriangle size={16} />
+                  <span>{lookupError || branchLoadError}</span>
+                </div>
+              )}
+
+              <div className="pub-lookup-mode-switch">
+                <button
+                  type="button"
+                  className="pub-link-btn"
+                  onClick={() => {
+                    setLookupError('');
+                    setLookupMode('token');
+                  }}
+                >
+                  <KeyRound size={13} />
+                  <span>{t.useTokenToggle}</span>
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleTokenSubmit} className="pub-lookup-form" noValidate>
+              <label htmlFor="pub-token-input" className="pub-field-label">
+                {t.tokenLabel}
+              </label>
+              <div className="pub-lookup-row">
+                <input
+                  id="pub-token-input"
+                  type="text"
+                  value={inputToken}
+                  onChange={(e) => setInputToken(e.target.value)}
+                  placeholder={t.tokenPlaceholder}
+                  className="pub-input pub-mono"
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={128}
+                />
+                <button
+                  type="submit"
+                  className="pub-btn pub-btn-primary"
+                  disabled={loading || !inputToken.trim()}
+                >
+                  {loading ? <RefreshCw size={16} className="pub-spin" /> : t.trackBtn}
+                </button>
+              </div>
+
+              <div className="pub-lookup-mode-switch">
+                <button
+                  type="button"
+                  className="pub-link-btn"
+                  onClick={() => {
+                    setLookupError('');
+                    setLookupMode('manual');
+                  }}
+                >
+                  <Search size={13} />
+                  <span>{t.useManualToggle}</span>
+                </button>
+              </div>
+            </form>
+          )}
         </section>
       )}
 
-      {token && loading && !data && (
+      {isResultView && loading && !data && (
         <section className="pub-card pub-loading-card">
           <RefreshCw size={24} className="pub-spin pub-accent-icon" />
           <p>{t.statusUnknown}</p>
         </section>
       )}
 
-      {token && data && !data.found && (
+      {isResultView && data && !data.found && (
         <section className="pub-card pub-error-card">
           <div className="pub-error-badge">
             <AlertTriangle size={28} />
           </div>
-          <h2>{t.invalidTokenTitle}</h2>
-          <p className="pub-muted">{data.error || t.invalidTokenDefault}</p>
+          <h2>{isDirectTokenView ? t.invalidTokenTitle : t.manualNotFoundTitle}</h2>
+          <p className="pub-muted">
+            {data.error || (isDirectTokenView ? t.invalidTokenDefault : t.manualNotFoundDefault)}
+          </p>
           <button
             type="button"
             className="pub-btn pub-btn-secondary"
-            onClick={() => onNavigateToken('')}
+            onClick={handleResetLookup}
           >
             {t.changeTokenBtn}
           </button>
         </section>
       )}
 
-      {token && data && data.found && (
+      {isResultView && data && data.found && (
         <div className="pub-ticket-stack">
           <section className="pub-card pub-ticket-hero">
             <div className="pub-live-bar">
@@ -230,28 +469,13 @@ export function PublicQueueTrackPage({
               <button
                 type="button"
                 className="pub-refresh-btn"
-                onClick={() => void loadTicket(token, false)}
+                onClick={() => refreshActiveTicket(false)}
                 disabled={loading}
               >
                 <RefreshCw size={14} className={loading ? 'pub-spin' : ''} />
                 <span>{t.refreshNow}</span>
               </button>
             </div>
-
-            {data.branch_is_connected === false && (
-              <div className="pub-offline-banner" role="alert">
-                <AlertTriangle size={18} />
-                <div>
-                  <strong>{t.branchOfflineTitle}</strong>
-                  <p>
-                    {t.branchOfflineBody.replace(
-                      '{time}',
-                      data.last_sync_at ? new Date(data.last_sync_at).toLocaleTimeString() : t.syncAwaiting,
-                    )}
-                  </p>
-                </div>
-              </div>
-            )}
 
             <div className="pub-ticket-focal">
               <span className="pub-ticket-eyebrow">{t.yourTicket}</span>
@@ -345,9 +569,9 @@ export function PublicQueueTrackPage({
 
             <div className="pub-sync-footer">
               <span>
-                {t.lastBranchSync}:{' '}
+                {t.lastUpdatedLabel}:{' '}
                 <strong className="pub-mono">
-                  {data.last_sync_at ? new Date(data.last_sync_at).toLocaleTimeString() : t.syncAwaiting}
+                  {data.last_updated_at ? new Date(data.last_updated_at).toLocaleTimeString() : '—'}
                 </strong>
               </span>
               <span>
@@ -363,7 +587,15 @@ export function PublicQueueTrackPage({
             <button
               type="button"
               className="pub-btn pub-btn-secondary"
-              onClick={() => onGoFeedback(data.branch_code)}
+              onClick={handleResetLookup}
+            >
+              <Search size={16} />
+              <span>{t.changeTokenBtn}</span>
+            </button>
+            <button
+              type="button"
+              className="pub-btn pub-btn-primary"
+              onClick={() => onGoFeedback(data.branch_code, data.ticket_number)}
             >
               <MessageSquareHeart size={16} />
               <span>{t.giveFeedbackCta}</span>

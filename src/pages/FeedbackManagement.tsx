@@ -90,9 +90,9 @@ export function FeedbackManagement({ access, hasGlobalAccess }: FeedbackManageme
     const rows = feedbacks.map((f) => [
       f.submitted_at,
       `"${f.branch_name}"`,
-      f.ticket_number,
+      f.ticket_number || 'General',
       `"${f.department_name}"`,
-      f.rating,
+      f.rating ?? 'Unrated',
       f.category || f.categories?.[0] || 'overall_experience',
       `"${(f.comment || f.comments || '').replace(/"/g, '""')}"`,
       f.client_platform || f.channel,
@@ -244,14 +244,21 @@ export function FeedbackManagement({ access, hasGlobalAccess }: FeedbackManageme
       </div>
 
       {/* Breakdown Grid: Star Distribution & Categories */}
-      {summary && summary.total_responses > 0 && (
+      {summary && summary.total_responses > 0 && (() => {
+        const ratedCount =
+          summary.rating_breakdown.stars_5 +
+          summary.rating_breakdown.stars_4 +
+          summary.rating_breakdown.stars_3 +
+          summary.rating_breakdown.stars_2 +
+          summary.rating_breakdown.stars_1;
+        return (
         <div className="feedback-analytics-row">
           {/* Star Distribution Bar Panel */}
           <section className="panel star-dist-panel">
             <div className="panel-heading">
               <div>
                 <h2>Rating Distribution</h2>
-                <p>Breakdown across 1 to 5 star scores</p>
+                <p>Breakdown across 1 to 5 star scores ({ratedCount} rated)</p>
               </div>
               <Badge variant="blue">Avg {summary.avg_rating} / 5.0</Badge>
             </div>
@@ -264,7 +271,7 @@ export function FeedbackManagement({ access, hasGlobalAccess }: FeedbackManageme
                 { stars: 2, count: summary.rating_breakdown.stars_2, color: 'bar-orange' },
                 { stars: 1, count: summary.rating_breakdown.stars_1, color: 'bar-red' },
               ].map((item) => {
-                const pct = summary.total_responses > 0 ? Math.round((item.count / summary.total_responses) * 100) : 0;
+                const pct = ratedCount > 0 ? Math.round((item.count / ratedCount) * 100) : 0;
                 return (
                   <div key={item.stars} className="star-dist-item">
                     <div className="star-dist-label">
@@ -314,7 +321,8 @@ export function FeedbackManagement({ access, hasGlobalAccess }: FeedbackManageme
             </div>
           </section>
         </div>
-      )}
+        );
+      })()}
 
       {/* Feedback Feed Panel */}
       <section className="panel directory-panel">
@@ -376,21 +384,25 @@ export function FeedbackManagement({ access, hasGlobalAccess }: FeedbackManageme
                       <span className="code-subtle"> ({f.branch_code})</span>
                     </td>
                     <td>
-                      <span className="ticket-badge-pill">{f.ticket_number}</span>
+                      <span className="ticket-badge-pill">{f.ticket_number || 'General'}</span>
                     </td>
                     <td>{f.department_name}</td>
                     <td>
-                      <div className="star-display-inline">
-                        {[1, 2, 3, 4, 5].map((s) => (
-                          <Star
-                            key={s}
-                            size={12}
-                            fill={s <= f.rating ? '#f59e0b' : 'none'}
-                            stroke={s <= f.rating ? '#f59e0b' : '#cbd5e1'}
-                          />
-                        ))}
-                        <span className="rating-num-tag">{f.rating}/5</span>
-                      </div>
+                      {f.rating !== null ? (
+                        <div className="star-display-inline">
+                          {[1, 2, 3, 4, 5].map((s) => (
+                            <Star
+                              key={s}
+                              size={12}
+                              fill={s <= (f.rating ?? 0) ? '#f59e0b' : 'none'}
+                              stroke={s <= (f.rating ?? 0) ? '#f59e0b' : '#cbd5e1'}
+                            />
+                          ))}
+                          <span className="rating-num-tag">{f.rating}/5</span>
+                        </div>
+                      ) : (
+                        <span className="text-muted-italic">Unrated</span>
+                      )}
                     </td>
                     <td>
                       <span className="category-pill-tag">
@@ -407,8 +419,14 @@ export function FeedbackManagement({ access, hasGlobalAccess }: FeedbackManageme
                       )}
                     </td>
                     <td>
-                      <Badge variant={f.client_platform === 'mobile_web' ? 'blue' : 'gray'}>
-                        {f.client_platform === 'mobile_web' ? 'Mobile QR' : 'Tablet Kiosk'}
+                      <Badge variant={f.client_platform === 'public_web' || f.client_platform === 'mobile_web' || f.client_platform === 'mobile_qr' ? 'blue' : 'gray'}>
+                        {f.client_platform === 'public_web'
+                          ? 'Public Web'
+                          : f.client_platform === 'mobile_web' || f.client_platform === 'mobile_qr'
+                          ? 'Mobile QR'
+                          : f.client_platform === 'web_portal'
+                          ? 'Web Portal'
+                          : 'Tablet Kiosk'}
                       </Badge>
                     </td>
                     <td className="text-right">
@@ -452,22 +470,26 @@ export function FeedbackManagement({ access, hasGlobalAccess }: FeedbackManageme
               <div className="detail-grid">
                 <div className="detail-item">
                   <span className="detail-label">Ticket Reference</span>
-                  <div className="ticket-hero-small">{selectedItem.ticket_number}</div>
+                  <div className="ticket-hero-small">{selectedItem.ticket_number || 'General (No Ticket)'}</div>
                 </div>
 
                 <div className="detail-item">
                   <span className="detail-label">Rating</span>
-                  <div className="star-display-inline">
-                    {[1, 2, 3, 4, 5].map((s) => (
-                      <Star
-                        key={s}
-                        size={16}
-                        fill={s <= selectedItem.rating ? '#f59e0b' : 'none'}
-                        stroke={s <= selectedItem.rating ? '#f59e0b' : '#cbd5e1'}
-                      />
-                    ))}
-                    <strong> {selectedItem.rating} / 5 Stars</strong>
-                  </div>
+                  {selectedItem.rating !== null ? (
+                    <div className="star-display-inline">
+                      {[1, 2, 3, 4, 5].map((s) => (
+                        <Star
+                          key={s}
+                          size={16}
+                          fill={s <= (selectedItem.rating ?? 0) ? '#f59e0b' : 'none'}
+                          stroke={s <= (selectedItem.rating ?? 0) ? '#f59e0b' : '#cbd5e1'}
+                        />
+                      ))}
+                      <strong> {selectedItem.rating} / 5 Stars</strong>
+                    </div>
+                  ) : (
+                    <p className="text-muted-italic">Unrated (questionnaire without star rating)</p>
+                  )}
                 </div>
 
                 <div className="detail-item">

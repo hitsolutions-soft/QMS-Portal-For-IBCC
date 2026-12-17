@@ -473,24 +473,6 @@ body {
   cursor: pointer;
 }
 
-.pub-offline-banner {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  background: var(--pub-amber-bg);
-  border: 1px solid var(--pub-amber-border);
-  color: var(--pub-amber-ink);
-  margin-bottom: 18px;
-  font-size: 13px;
-}
-
-.pub-offline-banner p {
-  margin: 4px 0 0;
-  line-height: 1.5;
-}
-
 .pub-ticket-focal {
   text-align: center;
   padding: 20px 12px 24px;
@@ -714,9 +696,18 @@ body {
   color: var(--pub-muted);
 }
 
+.pub-lookup-mode-switch {
+  margin-top: 6px;
+  display: flex;
+  justify-content: flex-start;
+  color: var(--pub-muted);
+}
+
 .pub-track-actions-card {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
+  gap: 10px;
   padding: 16px 20px;
 }
 

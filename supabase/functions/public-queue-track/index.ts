@@ -1,106 +1,131 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import {
+  buildAllowedOrigins,
+  buildResponseHeaders,
+  enforceDurableRateLimit,
+  evaluateCorsOrigin,
+  extractTrustedClientIp,
+  jsonReply,
+  readBoundedJsonObject,
+} from '../_shared/publicSecurity.ts';
+import {
+  executeQueueTrackLookup,
+  parseQueueTrackParams,
+} from '../_shared/publicQueueTrackHandler.ts';
 
 const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
-const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
-
-const jsonHeaders = {
-  'Content-Type': 'application/json',
-  'Cache-Control': 'no-store, no-cache, must-revalidate',
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-};
-
-// Simple sliding window rate-limiter: max 60 requests per minute per IP
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
-const RATE_LIMIT_MAX = 60;
-const RATE_LIMIT_WINDOW_MS = 60_000;
-
-function checkRateLimit(ip: string): boolean {
-  const now = Date.now();
-  const record = rateLimitMap.get(ip);
-  if (!record || now > record.resetAt) {
-    rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
-    return true;
-  }
-  if (record.count >= RATE_LIMIT_MAX) {
-    return false;
-  }
-  record.count++;
-  return true;
-}
-
-function reply(status: number, payload: Record<string, unknown>) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: jsonHeaders,
-  });
-}
-
-async function computeSha256Hex(text: string): Promise<string> {
-  const bytes = new TextEncoder().encode(text.trim());
-  const hashBuffer = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(hashBuffer))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
+const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+const ALLOWED_METHODS = 'GET, POST, OPTIONS';
+const MAX_BODY_BYTES = 4_096;
 
 Deno.serve(async (request: Request) => {
+  const allowedOrigins = buildAllowedOrigins(
+    Deno.env.get('PUBLIC_SERVICES_ORIGINS'),
+    Deno.env.get('PORTAL_ORIGIN'),
+  );
+  const cors = evaluateCorsOrigin(request.headers.get('origin'), allowedOrigins);
+
   if (request.method === 'OPTIONS') {
-    return new Response('ok', { headers: jsonHeaders });
+    if (!cors.allowed) {
+      return jsonReply(403, { found: false, error: 'Origin not allowed.' }, ALLOWED_METHODS, null);
+    }
+    return new Response('ok', { headers: buildResponseHeaders(ALLOWED_METHODS, cors.allowOrigin) });
+  }
+
+  if (!cors.allowed) {
+    return jsonReply(403, { found: false, error: 'Origin not allowed.' }, ALLOWED_METHODS, null);
   }
 
   if (request.method !== 'GET' && request.method !== 'POST') {
-    return reply(405, { error: 'Method not allowed. Use GET or POST.' });
+    return jsonReply(405, { found: false, error: 'Method not allowed. Use GET or POST.' }, ALLOWED_METHODS, cors.allowOrigin);
   }
 
-  const clientIp = request.headers.get('cf-connecting-ip') ??
-    request.headers.get('x-forwarded-for')?.split(',')[0].trim() ??
-    request.headers.get('x-real-ip') ?? 'anonymous';
-
-  if (!checkRateLimit(clientIp)) {
-    return reply(429, { error: 'Too many tracking requests. Please slow down.' });
+  if (!supabaseUrl || !serviceRoleKey) {
+    return jsonReply(500, { found: false, error: 'Queue tracking service is not configured.' }, ALLOWED_METHODS, cors.allowOrigin);
   }
 
-  let token = '';
-
-  if (request.method === 'GET') {
-    const url = new URL(request.url);
-    token = url.searchParams.get('token') ?? url.searchParams.get('t') ?? '';
-  } else {
-    try {
-      const body = await request.json();
-      token = String(body.token ?? body.t ?? '').trim();
-    } catch {
-      return reply(400, { error: 'Malformed JSON payload.' });
-    }
-  }
-
-  if (!token || token.length < 10 || token.length > 128) {
-    return reply(400, { error: 'Invalid or missing tracking token.' });
-  }
-
-  // Prevent enumeration / timing attacks: hash token
-  const tokenHash = await computeSha256Hex(token);
-
-  const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 
-  const { data, error } = await supabase.rpc('public_track_ticket_by_token', {
-    p_token_hash: tokenHash,
-  });
+  const clientIp = extractTrustedClientIp(request.headers);
 
-  if (error) {
-    return reply(500, { error: 'Failed to retrieve queue tracking information.' });
+  let rawInput: { token?: unknown; ticketNumber?: unknown; branchRef?: unknown };
+  if (request.method === 'GET') {
+    const url = new URL(request.url);
+    rawInput = {
+      token: url.searchParams.get('token') ?? url.searchParams.get('t') ?? '',
+      ticketNumber:
+        url.searchParams.get('ticket_number') ??
+        url.searchParams.get('queue_number') ??
+        url.searchParams.get('ticket') ??
+        url.searchParams.get('queue') ??
+        '',
+      branchRef:
+        url.searchParams.get('branch') ??
+        url.searchParams.get('branch_code') ??
+        url.searchParams.get('b') ??
+        '',
+    };
+  } else {
+    const parsed = await readBoundedJsonObject(request, MAX_BODY_BYTES);
+    if (!parsed.ok) {
+      const limit = await enforceDurableRateLimit(supabaseAdmin, 'queue_track', clientIp, 60, 60, 60);
+      if (!limit.allowed) {
+        return jsonReply(
+          limit.status,
+          { found: false, error: limit.error, retry_after_seconds: limit.retryAfter },
+          ALLOWED_METHODS,
+          cors.allowOrigin,
+          { 'Retry-After': String(limit.retryAfter) },
+        );
+      }
+      return jsonReply(parsed.status, { found: false, error: parsed.error }, ALLOWED_METHODS, cors.allowOrigin);
+    }
+    rawInput = {
+      token: parsed.body.token ?? parsed.body.t ?? '',
+      ticketNumber:
+        parsed.body.ticket_number ??
+        parsed.body.queue_number ??
+        parsed.body.ticket ??
+        parsed.body.queue ??
+        '',
+      branchRef:
+        parsed.body.branch ??
+        parsed.body.branch_code ??
+        parsed.body.b ??
+        '',
+    };
   }
 
-  if (!data || !data.found) {
-    return reply(404, {
-      found: false,
-      error: data?.error ?? 'Ticket not found or tracking token has expired.',
-    });
+  const lookupReq = parseQueueTrackParams(rawInput);
+
+  // Apply stricter durable rate limit for manual ticket-number lookups to prevent enumeration,
+  // while preserving 60 req/min for QR opaque-token live polling.
+  const limit =
+    lookupReq.mode === 'manual'
+      ? await enforceDurableRateLimit(supabaseAdmin, 'queue_manual_lookup', clientIp, 30, 60, 120)
+      : await enforceDurableRateLimit(supabaseAdmin, 'queue_track', clientIp, 60, 60, 60);
+
+  if (!limit.allowed) {
+    return jsonReply(
+      limit.status,
+      { found: false, error: limit.error, retry_after_seconds: limit.retryAfter },
+      ALLOWED_METHODS,
+      cors.allowOrigin,
+      { 'Retry-After': String(limit.retryAfter) },
+    );
   }
 
-  return reply(200, data);
+  if (lookupReq.mode === 'invalid') {
+    return jsonReply(
+      lookupReq.status,
+      { found: false, code: lookupReq.code, error: lookupReq.error },
+      ALLOWED_METHODS,
+      cors.allowOrigin,
+    );
+  }
+
+  const result = await executeQueueTrackLookup(supabaseAdmin, lookupReq);
+  return jsonReply(result.status, result.payload, ALLOWED_METHODS, cors.allowOrigin);
 });

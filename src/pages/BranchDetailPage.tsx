@@ -23,10 +23,11 @@ import {
   Check,
   QrCode,
   Monitor,
-  X,
+  ExternalLink,
 } from 'lucide-react';
 import type {
   Branch,
+  PageId,
   BranchMonitoringCard,
   DepartmentMonitoring,
   CounterMonitoring,
@@ -37,9 +38,11 @@ import type {
   BranchActivationCode,
   FeedbackSummaryPayload,
   PortalRole,
+  ExecutiveMetrics,
 } from '../lib/types';
 import {
   loadBranchMonitoringCards,
+  loadExecutiveMetrics,
   loadDepartmentMonitoring,
   loadCounterMonitoring,
   loadTicketCentralRegistry,
@@ -53,6 +56,7 @@ import {
   adminRevokeBranchActivationCode,
   adminRegisterBranchInstallation,
   adminRotateInstallationKey,
+  adminSuspendBranchInstallation,
   adminRevokeBranchInstallation,
   adminReactivateBranchInstallation,
 } from '../lib/data';
@@ -61,7 +65,10 @@ import { Badge } from '../components/common/Badge';
 import { StatCard } from '../components/common/StatCard';
 import { EmptyState } from '../components/common/EmptyState';
 import { SearchInput } from '../components/common/SearchInput';
+import { Modal } from '../components/common/Modal';
 import { TicketDetailModal } from '../components/modals/TicketDetailModal';
+import { OperationalDatePicker } from '../components/common/OperationalDatePicker';
+import { formatOperationalDateLabel, useOperationalDate } from '../lib/operationalDate';
 
 export type BranchDetailTab = 'overview' | 'live' | 'staff' | 'tickets' | 'connection';
 
@@ -71,6 +78,7 @@ interface BranchDetailPageProps {
   hasGlobalAccess: boolean;
   onBack: () => void;
   onEditBranch: (branch: Branch) => void;
+  onOpenBranchInNewTab?: (branchId: string, page?: PageId) => void;
 }
 
 export function BranchDetailPage({
@@ -79,8 +87,14 @@ export function BranchDetailPage({
   hasGlobalAccess: _hasGlobalAccess,
   onBack,
   onEditBranch,
+  onOpenBranchInNewTab,
 }: BranchDetailPageProps) {
   const canManage = canManageBranches(roles);
+  // Overview figures follow today's Asia/Karachi date (rolling over at midnight)
+  // unless a historical date is pinned.
+  const { today, selectedDate, isToday, setSelectedDate } = useOperationalDate();
+  const selectedDateLabel = formatOperationalDateLabel(selectedDate);
+  const [dayMetrics, setDayMetrics] = useState<ExecutiveMetrics | null>(null);
   const [branch, setBranch] = useState<Branch>(initialBranch);
   const [activeTab, setActiveTab] = useState<BranchDetailTab>('overview');
   const [loading, setLoading] = useState(true);
@@ -120,6 +134,10 @@ export function BranchDetailPage({
     expires_at: string;
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [suspendInstModal, setSuspendInstModal] = useState<BranchInstallation | null>(null);
+  const [suspendReason, setSuspendReason] = useState('');
+  const [reactivateInstModal, setReactivateInstModal] = useState<BranchInstallation | null>(null);
+  const [reactivateReason, setReactivateReason] = useState('');
   const [revokeInstModal, setRevokeInstModal] = useState<BranchInstallation | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
   const [rotateKeyModal, setRotateKeyModal] = useState<BranchInstallation | null>(null);
@@ -139,16 +157,18 @@ export function BranchDetailPage({
         instRes,
         actCodesRes,
         feedbackRes,
+        dayMetricsRes,
       ] = await Promise.allSettled([
         loadBranchMonitoringCards(),
-        loadDepartmentMonitoring(branch.id),
+        loadDepartmentMonitoring(branch.id, selectedDate),
         loadCounterMonitoring(branch.id),
         loadTicketCentralRegistry({ branchId: branch.id, limit: 100 }),
         loadRecentOperationalEvents({ branchId: branch.id, limit: 100 }),
         loadRecentAuditLogs({ branchId: branch.id, limit: 100 }),
         loadBranchInstallations(branch.id),
         loadBranchActivationCodes(branch.id),
-        loadFeedbackSummary({ branchId: branch.id }),
+        loadFeedbackSummary({ branchId: branch.id, startDate: selectedDate, endDate: selectedDate }),
+        loadExecutiveMetrics(branch.id, selectedDate),
       ]);
 
       if (cardsRes.status === 'fulfilled') {
@@ -163,13 +183,14 @@ export function BranchDetailPage({
       if (instRes.status === 'fulfilled') setInstallations(instRes.value);
       if (actCodesRes.status === 'fulfilled') setActivationCodes(actCodesRes.value);
       if (feedbackRes.status === 'fulfilled') setFeedbackSummary(feedbackRes.value);
+      setDayMetrics(dayMetricsRes.status === 'fulfilled' ? dayMetricsRes.value : null);
     } catch (err) {
       console.error('Failed to load branch details:', err);
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [branch.id]);
+  }, [branch.id, selectedDate]);
 
   useEffect(() => {
     void loadData();
@@ -238,15 +259,54 @@ export function BranchDetailPage({
     }
   }
 
+  // Handle Suspend Installation
+  async function handleSuspendInstallation() {
+    if (!suspendInstModal) return;
+    setActionError('');
+    setActionSuccess('');
+    try {
+      await adminSuspendBranchInstallation(
+        suspendInstModal.id,
+        suspendReason.trim() || 'Suspended by admin'
+      );
+      setSuspendInstModal(null);
+      setSuspendReason('');
+      setActionSuccess(`Installation ${suspendInstModal.installation_code} suspended.`);
+      void loadData(true);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to suspend installation.');
+    }
+  }
+
+  // Handle Reactivate Installation (strictly suspended -> active)
+  async function handleReactivateInstallation() {
+    if (!reactivateInstModal) return;
+    setActionError('');
+    setActionSuccess('');
+    try {
+      await adminReactivateBranchInstallation(
+        reactivateInstModal.id,
+        reactivateReason.trim() || 'Reactivated by admin'
+      );
+      setReactivateInstModal(null);
+      setReactivateReason('');
+      setActionSuccess(`Installation ${reactivateInstModal.installation_code} reactivated.`);
+      void loadData(true);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to reactivate installation.');
+    }
+  }
+
   // Handle Revoke Installation
   async function handleRevokeInstallation() {
     if (!revokeInstModal) return;
     setActionError('');
+    setActionSuccess('');
     try {
       await adminRevokeBranchInstallation(revokeInstModal.id, revokeReason.trim() || 'Revoked by admin');
       setRevokeInstModal(null);
       setRevokeReason('');
-      setActionSuccess(`Installation ${revokeInstModal.installation_code} revoked.`);
+      setActionSuccess(`Installation ${revokeInstModal.installation_code} permanently revoked.`);
       void loadData(true);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to revoke installation.');
@@ -338,49 +398,70 @@ export function BranchDetailPage({
 
   const isConnected = Boolean(telemetry?.is_connected);
 
+  function formatActivityLabel(raw: string): string {
+    return raw
+      .replaceAll('.', ' ')
+      .replaceAll('_', ' ')
+      .replace(/^\w/, (c) => c.toUpperCase());
+  }
+
   return (
     <div className="module-container branch-detail-page">
       {/* Top Breadcrumb & Header Bar */}
       <div className="branch-detail-header-card">
         <div className="branch-header-left">
-          <button className="button button-secondary back-button" onClick={onBack}>
-            <ArrowLeft size={15} /> Back to Directory
+          <button type="button" className="btn btn-secondary btn-sm back-button" onClick={onBack}>
+            <ArrowLeft size={14} /> Back to Branches
           </button>
           <div className="branch-title-wrap">
             <div className="branch-avatar">
-              <Building2 size={24} />
+              <Building2 size={22} />
             </div>
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <h2>{branch.name}</h2>
-                <Badge variant={branch.status === 'active' ? 'green' : branch.status === 'maintenance' ? 'amber' : 'red'}>
+                <Badge variant={branch.status === 'active' ? 'blue' : branch.status === 'maintenance' ? 'amber' : 'red'}>
                   {branch.status.toUpperCase()}
                 </Badge>
-                <Badge variant={branch.qr_tracking_enabled !== false ? 'green' : 'red'}>
-                  {branch.qr_tracking_enabled !== false ? 'PUBLIC QR ACTIVE' : 'PUBLIC QR DISABLED'}
+                <Badge variant={isConnected ? 'green' : 'gray'} dot>
+                  {isConnected ? 'ONLINE' : 'OFFLINE'}
+                </Badge>
+                <Badge variant={branch.qr_tracking_enabled !== false ? 'green' : 'gray'}>
+                  {branch.qr_tracking_enabled !== false ? 'QR ON' : 'QR OFF'}
                 </Badge>
               </div>
               <p className="branch-meta-subtitle">
-                Code: <strong>{branch.code}</strong> <i>·</i> Timezone: {branch.timezone} <i>·</i> UUID: <span className="mono">{branch.id}</span>
+                Code: <strong>{branch.code}</strong> <i>·</i> {branch.timezone}
               </p>
             </div>
           </div>
         </div>
 
         <div className="branch-header-actions">
-          <button className="button button-secondary" onClick={() => onEditBranch(branch)} disabled={!canManage}>
+          {onOpenBranchInNewTab && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => onOpenBranchInNewTab(branch.id, 'dashboard')}
+              title="Open this branch dashboard in a new browser tab"
+            >
+              <ExternalLink size={13} /> New Tab
+            </button>
+          )}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onEditBranch(branch)} disabled={!canManage}>
             Edit Branch
           </button>
           <button
-            className={`button ${branch.qr_tracking_enabled !== false ? 'button-secondary' : 'button-primary'}`}
+            type="button"
+            className={`btn btn-sm ${branch.qr_tracking_enabled !== false ? 'btn-secondary' : 'btn-primary'}`}
             onClick={handleToggleQrTracking}
             disabled={!canManage}
-            title="Toggle public QR online queue tracking for this branch"
+            title="Toggle public QR queue tracking for this branch"
           >
-            <QrCode size={14} />
-            {branch.qr_tracking_enabled !== false ? 'Disable Public QR' : 'Enable Public QR'}
+            <QrCode size={13} />
+            {branch.qr_tracking_enabled !== false ? 'Disable QR' : 'Enable QR'}
           </button>
-          <button className="icon-button" onClick={() => void loadData()} disabled={refreshing} title="Refresh branch data">
+          <button type="button" className="icon-button" onClick={() => void loadData()} disabled={refreshing} title="Refresh branch data">
             <RefreshCw size={15} className={refreshing ? 'spin' : ''} />
           </button>
         </div>
@@ -401,40 +482,45 @@ export function BranchDetailPage({
       {/* Primary 5 Tabs */}
       <div className="branch-tabs-bar">
         <button
+          type="button"
           className={`branch-tab-btn ${activeTab === 'overview' ? 'active' : ''}`}
           onClick={() => setActiveTab('overview')}
         >
-          <Building2 size={16} />
-          <span>1. Overview</span>
+          <Building2 size={15} />
+          <span>Overview</span>
         </button>
         <button
+          type="button"
           className={`branch-tab-btn ${activeTab === 'live' ? 'active' : ''}`}
           onClick={() => setActiveTab('live')}
         >
-          <Activity size={16} />
-          <span>2. Live Operations</span>
+          <Activity size={15} />
+          <span>Live Operations</span>
           {telemetry?.active_tickets ? <span className="tab-pill">{telemetry.active_tickets}</span> : null}
         </button>
         <button
+          type="button"
           className={`branch-tab-btn ${activeTab === 'staff' ? 'active' : ''}`}
           onClick={() => setActiveTab('staff')}
         >
-          <Users size={16} />
-          <span>3. Staff Activity</span>
+          <Users size={15} />
+          <span>Activity</span>
         </button>
         <button
+          type="button"
           className={`branch-tab-btn ${activeTab === 'tickets' ? 'active' : ''}`}
           onClick={() => setActiveTab('tickets')}
         >
-          <History size={16} />
-          <span>4. Ticket History</span>
+          <History size={15} />
+          <span>Ticket History</span>
         </button>
         <button
+          type="button"
           className={`branch-tab-btn ${activeTab === 'connection' ? 'active' : ''}`}
           onClick={() => setActiveTab('connection')}
         >
-          <Radio size={16} />
-          <span>5. Connection Status</span>
+          <Radio size={15} />
+          <span>Connection &amp; Setup</span>
           <span className={`status-indicator-dot ${isConnected ? 'online' : 'offline'}`} />
         </button>
       </div>
@@ -454,69 +540,122 @@ export function BranchDetailPage({
               {/* Connectivity & Health Banner */}
               <div className={`sync-health-banner ${isConnected ? 'healthy' : 'disconnected'}`}>
                 <div className="health-banner-icon">
-                  {isConnected ? <Wifi size={24} /> : <WifiOff size={24} />}
+                  {isConnected ? <Wifi size={22} /> : <WifiOff size={22} />}
                 </div>
                 <div className="health-banner-text">
-                  <h3>{isConnected ? 'Branch Online & Synchronized' : 'Branch Offline / Cloud Sync Awaiting Reconnection'}</h3>
+                  <h3>{isConnected ? 'Branch Online' : 'Branch Offline — Awaiting Heartbeat'}</h3>
                   <p>
                     {isConnected
-                      ? `Active heartbeat received from branch server. Ingestion channel operating normally.`
-                      : `The branch local QMS system is operating independently on its local PostgreSQL database. Cloud queue state will synchronize automatically upon reconnect.`}
+                      ? 'Branch heartbeat received within the last 45 seconds (5-second heartbeat) and syncing normally.'
+                      : 'No heartbeat received within the last 45 seconds. Local branch operations continue normally and will sync upon reconnection.'}
                   </p>
                   <div className="health-metadata-row">
                     <span>
                       Last Heartbeat:{' '}
                       <strong>
                         {telemetry?.last_heartbeat_at
-                          ? new Date(telemetry.last_heartbeat_at).toLocaleTimeString('en-PK', { timeZone: 'Asia/Karachi' })
+                          ? new Date(telemetry.last_heartbeat_at).toLocaleString('en-US', {
+                              timeZone: 'Asia/Karachi',
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
                           : 'Never recorded'}
                       </strong>
                     </span>
                     <span>
-                      Last Cloud Ingestion:{' '}
+                      Last Sync:{' '}
                       <strong>
                         {telemetry?.last_ingested_at
-                          ? new Date(telemetry.last_ingested_at).toLocaleTimeString('en-PK', { timeZone: 'Asia/Karachi' })
-                          : 'Awaiting first event'}
+                          ? new Date(telemetry.last_ingested_at).toLocaleString('en-US', {
+                              timeZone: 'Asia/Karachi',
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : 'Awaiting first sync'}
                       </strong>
                     </span>
-                    <span>
-                      Device IP: <strong className="mono">{telemetry?.last_ip_address || 'Unregistered'}</strong>
-                    </span>
+                    {telemetry?.last_ip_address && (
+                      <span>
+                        Branch IP: <strong className="mono">{telemetry.last_ip_address}</strong>
+                      </span>
+                    )}
                   </div>
                 </div>
-                <Badge variant={isConnected ? 'green' : 'red'}>
-                  {isConnected ? 'CONNECTED' : 'DISCONNECTED'}
+                <Badge variant={isConnected ? 'green' : 'gray'} dot>
+                  {isConnected ? 'ONLINE' : 'OFFLINE'}
                 </Badge>
               </div>
 
-              {/* Real-time KPIs */}
+              {/* Operational date selector (Asia/Karachi). Today by default. */}
+              <div className="dashboard-branch-meta" style={{ marginTop: 12 }}>
+                <div className="dashboard-branch-meta-left">
+                  <span className="dashboard-meta-item">
+                    {isToday ? 'Showing today' : 'Showing historical day'}:{' '}
+                    <strong>{selectedDateLabel} (PKT)</strong>
+                  </span>
+                </div>
+                <div className="dashboard-branch-meta-right">
+                  <OperationalDatePicker
+                    id="branch-detail-date"
+                    value={selectedDate}
+                    today={today}
+                    onChange={setSelectedDate}
+                    disabled={refreshing}
+                  />
+                </div>
+              </div>
+
+              {/* Daily KPIs */}
               <div className="metric-grid">
                 <StatCard
-                  label="Active In-Flight Tickets"
-                  value={telemetry ? String(telemetry.active_tickets) : '0'}
-                  detail={telemetry ? `${telemetry.waiting_tickets} waiting · ${telemetry.serving_tickets} serving` : '0 waiting'}
+                  label={isToday ? 'Active Tickets' : 'Tickets Printed'}
+                  value={
+                    isToday
+                      ? String(telemetry?.active_tickets ?? 0)
+                      : String(dayMetrics?.issued_today ?? 0)
+                  }
+                  detail={
+                    isToday
+                      ? telemetry
+                        ? `${telemetry.waiting_tickets} waiting · ${telemetry.serving_tickets} serving · ${dayMetrics?.issued_today ?? 0} printed today`
+                        : '0 waiting'
+                      : `${dayMetrics?.active_tickets ?? 0} left unresolved on ${selectedDateLabel}`
+                  }
                   icon={<Activity size={18} />}
                   tone="amber"
                 />
                 <StatCard
-                  label="Physical Counters Online"
-                  value={telemetry ? String(telemetry.active_counters) : '0'}
-                  detail={counters.length > 0 ? `${counters.filter((c) => c.is_online).length} of ${counters.length} online` : 'No hardware'}
+                  label="Online Counters"
+                  value={isToday ? String(telemetry?.active_counters ?? 0) : '—'}
+                  detail={
+                    !isToday
+                      ? 'Live counter status is only available for today'
+                      : counters.length > 0
+                      ? `of ${counters.length} registered counters`
+                      : 'No counters registered'
+                  }
                   icon={<Monitor size={18} />}
                   tone="blue"
                 />
                 <StatCard
-                  label="Completed Today"
-                  value={telemetry ? String(telemetry.completed_today) : '0'}
-                  detail="Aggregated from ingested journal"
+                  label={isToday ? 'Served Today' : 'Served'}
+                  value={String(dayMetrics?.completed_today ?? telemetry?.completed_today ?? 0)}
+                  detail={`Tickets completed on ${selectedDateLabel} (PKT) · ${dayMetrics?.skipped_today ?? 0} skipped`}
                   icon={<CheckCircle2 size={18} />}
                   tone="green"
                 />
                 <StatCard
                   label="Customer Satisfaction"
-                  value={feedbackSummary ? `${feedbackSummary.csat_score}%` : '—'}
-                  detail={feedbackSummary ? `${feedbackSummary.total_responses} citizen ratings` : 'No ratings yet'}
+                  value={feedbackSummary && feedbackSummary.total_responses > 0 ? `${feedbackSummary.csat_score}%` : '—'}
+                  detail={
+                    feedbackSummary && feedbackSummary.total_responses > 0
+                      ? `${feedbackSummary.total_responses} citizen ratings on ${selectedDateLabel}`
+                      : `No ratings on ${selectedDateLabel}`
+                  }
                   icon={<Star size={18} />}
                   tone="violet"
                 />
@@ -527,7 +666,11 @@ export function BranchDetailPage({
                 <div className="panel-heading">
                   <div>
                     <h2>Operational Departments</h2>
-                    <p>Live workload distribution and queue state per service category</p>
+                    <p>
+                      {isToday
+                        ? "Today's workload distribution and queue state per service category"
+                        : `Workload per service category on ${selectedDateLabel}`}
+                    </p>
                   </div>
                   <span className="record-count">{departments.length} DEPARTMENTS</span>
                 </div>
@@ -548,7 +691,7 @@ export function BranchDetailPage({
                           <th>PREFIX</th>
                           <th>WAITING TICKETS</th>
                           <th>SERVING TICKETS</th>
-                          <th>COMPLETED TODAY</th>
+                          <th>{isToday ? 'COMPLETED TODAY' : 'COMPLETED'}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -605,12 +748,15 @@ export function BranchDetailPage({
                           <Star
                             key={s}
                             size={18}
-                            fill={s <= Math.round(feedbackSummary.avg_rating) ? '#f59e0b' : 'none'}
-                            color={s <= Math.round(feedbackSummary.avg_rating) ? '#f59e0b' : '#cbd5e1'}
+                            style={
+                              s <= Math.round(feedbackSummary.avg_rating)
+                                ? { color: 'var(--star-filled)', fill: 'var(--star-filled)' }
+                                : { color: 'var(--star-empty)', fill: 'none' }
+                            }
                           />
                         ))}
                       </div>
-                      <span className="feedback-total-label">Based on {feedbackSummary.total_responses} verified submissions</span>
+                      <span className="feedback-total-label">Based on {feedbackSummary.total_responses} verified submissions on {selectedDateLabel}</span>
                       <div className="csat-pill">CSAT: {feedbackSummary.csat_score}% Positive</div>
                     </div>
 
@@ -729,7 +875,7 @@ export function BranchDetailPage({
                 </div>
 
                 {/* Status Filter Pills */}
-                <div className="toolbar-card" style={{ border: 'none', padding: '8px 16px' }}>
+                <div className="panel-toolbar">
                   <div className="toolbar-left">
                     <SearchInput
                       value={ticketSearch}
@@ -737,31 +883,35 @@ export function BranchDetailPage({
                       placeholder="Search ticket number…"
                       className="filter-search"
                     />
-                    <select
-                      className="toolbar-select"
-                      value={ticketStatusFilter}
-                      onChange={(e) => setTicketStatusFilter(e.target.value)}
-                    >
-                      <option value="all">All Statuses</option>
-                      <option value="waiting">Waiting Only</option>
-                      <option value="called">Called Only</option>
-                      <option value="serving">Serving Only</option>
-                      <option value="completed">Completed Only</option>
-                      <option value="skipped">Skipped / Held</option>
-                    </select>
+                    <div className="filter-select-wrap">
+                      <select
+                        className="toolbar-select"
+                        value={ticketStatusFilter}
+                        onChange={(e) => setTicketStatusFilter(e.target.value)}
+                      >
+                        <option value="all">All Statuses</option>
+                        <option value="waiting">Waiting Only</option>
+                        <option value="called">Called Only</option>
+                        <option value="serving">Serving Only</option>
+                        <option value="completed">Completed Only</option>
+                        <option value="skipped">Skipped / Held</option>
+                      </select>
+                    </div>
 
-                    <select
-                      className="toolbar-select"
-                      value={ticketDeptFilter}
-                      onChange={(e) => setTicketDeptFilter(e.target.value)}
-                    >
-                      <option value="all">All Departments</option>
-                      {departments.map((d) => (
-                        <option key={d.department_id} value={d.department_id}>
-                          {d.department_name}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="filter-select-wrap">
+                      <select
+                        className="toolbar-select"
+                        value={ticketDeptFilter}
+                        onChange={(e) => setTicketDeptFilter(e.target.value)}
+                      >
+                        <option value="all">All Departments</option>
+                        {departments.map((d) => (
+                          <option key={d.department_id} value={d.department_id}>
+                            {d.department_name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </div>
 
@@ -890,19 +1040,19 @@ export function BranchDetailPage({
                               </span>
                             </td>
                             <td>
-                              <span className="code-pill">{act.type}</span>
+                              <strong>{formatActivityLabel(act.type)}</strong>
                             </td>
                             <td>
-                              <strong>{act.actor}</strong>
+                              <span>{act.actor}</span>
                             </td>
                             <td>
-                              <Badge variant={act.source === 'audit' ? 'violet' : 'blue'}>
-                                {act.source === 'audit' ? 'HO AUDIT' : 'BRANCH JOURNAL'}
+                              <Badge variant={act.source === 'audit' ? 'violet' : 'blue'} size="sm">
+                                {act.source === 'audit' ? 'Head Office' : 'Branch'}
                               </Badge>
                             </td>
                             <td>
                               <span className="tiny-text truncate-cell" title={act.details}>
-                                {act.details.slice(0, 60)}…
+                                {act.details === '{}' ? '—' : act.details.slice(0, 60)}
                               </span>
                             </td>
                             <td>
@@ -934,7 +1084,7 @@ export function BranchDetailPage({
                   <span className="record-count">{tickets.length} RECORDS</span>
                 </div>
 
-                <div className="toolbar-card" style={{ border: 'none', padding: '8px 16px' }}>
+                <div className="panel-toolbar">
                   <div className="toolbar-left">
                     <SearchInput
                       value={ticketSearch}
@@ -1039,31 +1189,27 @@ export function BranchDetailPage({
               <section className="panel" style={{ marginBottom: 16 }}>
                 <div className="panel-heading">
                   <div>
-                    <h2>Public QR Online Queue Tracking</h2>
-                    <p>Centrally hosted queue tracking configuration for thermal slips</p>
+                    <h2>Public QR Queue Tracking</h2>
+                    <p>Allow citizens to scan printed receipt QR codes for live queue status and feedback</p>
                   </div>
-                  <Badge variant={branch.qr_tracking_enabled !== false ? 'green' : 'red'}>
-                    {branch.qr_tracking_enabled !== false ? 'TRACKING ENABLED' : 'TRACKING DISABLED'}
+                  <Badge variant={branch.qr_tracking_enabled !== false ? 'green' : 'gray'} dot>
+                    {branch.qr_tracking_enabled !== false ? 'ENABLED' : 'DISABLED'}
                   </Badge>
                 </div>
 
                 <div style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
                   <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: 0, lineHeight: 1.5 }}>
-                    When enabled, citizens can scan the vector QR code on their printed thermal receipt using mobile data
-                    to check their live queue status, estimated wait times, and submit anonymous feedback.
+                    When enabled, citizens can scan the QR code on their printed ticket slip to view live wait estimates and submit optional service feedback.
                   </p>
-                  <div className="code-panel">
-                    <div><strong>Tracking URL Format:</strong> https://YOUR-VERCEL-DOMAIN/track/OPAQUE_TOKEN</div>
-                    <div><strong>Security Model:</strong> 144-bit cryptographic entropy · SHA-256 token hash storage · Zero PII exposed</div>
-                  </div>
-                  <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
+                  <div style={{ display: 'flex', gap: 10 }}>
                     <button
-                      className={`button ${branch.qr_tracking_enabled !== false ? 'button-secondary' : 'button-primary'}`}
+                      type="button"
+                      className={`btn btn-sm ${branch.qr_tracking_enabled !== false ? 'btn-secondary' : 'btn-primary'}`}
                       onClick={handleToggleQrTracking}
                       disabled={!canManage}
                     >
                       <QrCode size={14} />
-                      {branch.qr_tracking_enabled !== false ? 'Disable Public Tracking for Branch' : 'Enable Public Tracking'}
+                      {branch.qr_tracking_enabled !== false ? 'Disable Public Tracking' : 'Enable Public Tracking'}
                     </button>
                   </div>
                 </div>
@@ -1073,12 +1219,12 @@ export function BranchDetailPage({
               <section className="panel" style={{ marginBottom: 16 }}>
                 <div className="panel-heading">
                   <div>
-                    <h2>One-Time Branch Activation Codes</h2>
-                    <p>Cryptographically generated setup credentials for connecting new branch servers</p>
+                    <h2>Branch Activation Codes</h2>
+                    <p>One-time setup codes for linking a branch server to Head Office</p>
                   </div>
                   {canManage && (
-                    <button className="button button-primary" onClick={() => setGenerateCodeModal(true)}>
-                      <Plus size={14} /> Generate Activation Code
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => setGenerateCodeModal(true)}>
+                      <Plus size={14} /> Generate Code
                     </button>
                   )}
                 </div>
@@ -1152,12 +1298,12 @@ export function BranchDetailPage({
               <section className="panel">
                 <div className="panel-heading">
                   <div>
-                    <h2>Registered QMS Installations &amp; Gateway Credentials</h2>
-                    <p>Unique server credentials with Windows DPAPI isolation</p>
+                    <h2>Registered Branch Servers</h2>
+                    <p>Authorized branch server installations syncing queue data with Head Office</p>
                   </div>
                   {canManage && (
-                    <button className="button button-primary" onClick={() => setRegisterInstModal(true)}>
-                      <Plus size={14} /> Register Installation
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => setRegisterInstModal(true)}>
+                      <Plus size={14} /> Register Server
                     </button>
                   )}
                 </div>
@@ -1212,10 +1358,19 @@ export function BranchDetailPage({
                               </span>
                             </td>
                             <td>
-                              <div style={{ display: 'flex', gap: 6 }}>
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                                 {canManage && inst.status === 'active' && (
                                   <>
                                     <button
+                                      type="button"
+                                      className="button button-secondary small-btn"
+                                      onClick={() => setSuspendInstModal(inst)}
+                                      title="Temporarily suspend branch sync"
+                                    >
+                                      Suspend
+                                    </button>
+                                    <button
+                                      type="button"
                                       className="button button-secondary small-btn"
                                       onClick={() => setRotateKeyModal(inst)}
                                       title="Rotate API Key"
@@ -1223,25 +1378,50 @@ export function BranchDetailPage({
                                       <RotateCw size={12} /> Rotate
                                     </button>
                                     <button
-                                      className="button button-secondary small-btn"
+                                      type="button"
+                                      className="btn btn-danger btn-sm"
                                       onClick={() => setRevokeInstModal(inst)}
-                                      title="Revoke Installation"
-                                      style={{ color: '#e57373' }}
+                                      title="Permanently Revoke Installation"
                                     >
                                       Revoke
                                     </button>
                                   </>
                                 )}
                                 {canManage && inst.status === 'suspended' && (
-                                  <button
-                                    className="button button-secondary small-btn"
-                                    onClick={async () => {
-                                      await adminReactivateBranchInstallation(inst.id);
-                                      void loadData(true);
-                                    }}
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="button button-secondary small-btn"
+                                      onClick={() => setReactivateInstModal(inst)}
+                                      title="Reactivate suspended installation"
+                                    >
+                                      Reactivate
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="button button-secondary small-btn"
+                                      onClick={() => setRotateKeyModal(inst)}
+                                      title="Rotate API Key"
+                                    >
+                                      <RotateCw size={12} /> Rotate
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-danger btn-sm"
+                                      onClick={() => setRevokeInstModal(inst)}
+                                      title="Permanently Revoke Installation"
+                                    >
+                                      Revoke
+                                    </button>
+                                  </>
+                                )}
+                                {inst.status === 'revoked' && (
+                                  <span
+                                    className="tiny-text"
+                                    title={inst.revocation_reason || 'Permanently revoked'}
                                   >
-                                    Reactivate
-                                  </button>
+                                    Permanently revoked
+                                  </span>
                                 )}
                               </div>
                             </td>
@@ -1266,181 +1446,294 @@ export function BranchDetailPage({
       )}
 
       {/* Generate Activation Code Modal */}
-      {generateCodeModal && (
-        <div className="modal-backdrop" onClick={() => setGenerateCodeModal(false)}>
-          <div className="modal-container" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Generate One-Time Activation Code</h3>
-              <button className="icon-button" onClick={() => setGenerateCodeModal(false)}>✕</button>
+      <Modal
+        isOpen={generateCodeModal}
+        onClose={() => {
+          setGenerateCodeModal(false);
+          setGeneratedCodeResult(null);
+        }}
+        title="Generate One-Time Activation Code"
+        subtitle="Create a secure single-use setup code for binding a new branch QMS terminal"
+      >
+        {!generatedCodeResult ? (
+          <div className="standard-form">
+            <div className="form-group">
+              <label htmlFor="activation-validity">Validity Period</label>
+              <select
+                id="activation-validity"
+                value={codeExpiresHours}
+                onChange={(e) => setCodeExpiresHours(Number(e.target.value))}
+              >
+                <option value={24}>24 Hours (Recommended)</option>
+                <option value={48}>48 Hours</option>
+                <option value={168}>7 Days</option>
+              </select>
+              <span className="field-hint">The code automatically expires after this period if unused.</span>
             </div>
-            <div className="modal-body">
-              {!generatedCodeResult ? (
-                <>
-                  <p style={{ fontSize: 13, color: '#9fb1c8' }}>
-                    Generate a secure, single-use activation code to bind a new branch QMS terminal.
-                  </p>
-                  <label>Validity Period</label>
-                  <select
-                    className="toolbar-select"
-                    style={{ width: '100%', marginBottom: 16 }}
-                    value={codeExpiresHours}
-                    onChange={(e) => setCodeExpiresHours(Number(e.target.value))}
-                  >
-                    <option value={24}>24 Hours (Recommended)</option>
-                    <option value={48}>48 Hours</option>
-                    <option value={168}>7 Days</option>
-                  </select>
-                  <button className="button button-primary" onClick={handleGenerateActivationCode}>
-                    Create Activation Code
-                  </button>
-                </>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                  <div className="inline-success">
-                    <CheckCircle2 size={16} /> Activation code created successfully.
-                  </div>
-                  <label>One-Time Code (Copy now — will not be shown again):</label>
-                  <div className="secret-box" style={{ fontSize: 18, textAlign: 'center', letterSpacing: 2 }}>
-                    {generatedCodeResult.raw_code}
-                  </div>
-                  <button
-                    className="button button-primary"
-                    onClick={() => {
-                      navigator.clipboard.writeText(generatedCodeResult.raw_code);
-                      setCopiedCode(true);
-                      setTimeout(() => setCopiedCode(false), 2000);
-                    }}
-                  >
-                    {copiedCode ? <><Check size={14} /> Copied to Clipboard!</> : <><Copy size={14} /> Copy Code</>}
-                  </button>
-                  <button
-                    className="button button-secondary"
-                    onClick={() => {
-                      setGenerateCodeModal(false);
-                      setGeneratedCodeResult(null);
-                    }}
-                  >
-                    Close
-                  </button>
-                </div>
-              )}
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setGenerateCodeModal(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleGenerateActivationCode}
+              >
+                Create Activation Code
+              </button>
             </div>
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="standard-form">
+            <div className="inline-success" style={{ marginTop: 0 }}>
+              <CheckCircle2 size={16} /> Activation code created successfully.
+            </div>
+            <div className="form-group">
+              <label>One-Time Code (Copy now — will not be shown again)</label>
+              <div className="secret-box" style={{ fontSize: 18, textAlign: 'center', letterSpacing: 2 }}>
+                {generatedCodeResult.raw_code}
+              </div>
+            </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setGenerateCodeModal(false);
+                  setGeneratedCodeResult(null);
+                }}
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  navigator.clipboard.writeText(generatedCodeResult.raw_code);
+                  setCopiedCode(true);
+                  setTimeout(() => setCopiedCode(false), 2000);
+                }}
+              >
+                {copiedCode ? <><Check size={14} /> Copied to Clipboard</> : <><Copy size={14} /> Copy Code</>}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Register Installation Modal */}
-      {registerInstModal && (
-        <div className="modal-backdrop" onClick={() => setRegisterInstModal(false)}>
-          <div className="modal-container" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Register QMS Installation</h3>
-              <button className="icon-button modal-close" onClick={() => setRegisterInstModal(false)} aria-label="Close dialog">
-                <X size={18} />
-              </button>
-            </div>
-            <div className="modal-body">
-              <label>Installation Code (e.g. ibcc_lahore_main)</label>
-              <input
-                type="text"
-                value={instCodeInput}
-                onChange={(e) => setInstCodeInput(e.target.value)}
-                placeholder="branch_device_code"
-              />
-              <label>Display Name</label>
-              <input
-                type="text"
-                value={instNameInput}
-                onChange={(e) => setInstNameInput(e.target.value)}
-                placeholder="Branch Main Server #1"
-              />
-              <label>Raw API Key (minimum 32 characters)</label>
-              <input
-                type="text"
-                value={instKeyInput}
-                onChange={(e) => setInstKeyInput(e.target.value)}
-                placeholder="QMS_INST_..."
-              />
-              <p className="tiny-note">
-                Stored using SHA-256 hash. The physical branch computer will store this using Windows DPAPI.
-              </p>
-              <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
-                <button className="btn btn-primary" onClick={handleRegisterInstallation}>
-                  Confirm Registration
-                </button>
-                <button className="btn btn-secondary" onClick={() => setRegisterInstModal(false)}>
-                  Cancel
-                </button>
-              </div>
-            </div>
+      <Modal
+        isOpen={registerInstModal}
+        onClose={() => setRegisterInstModal(false)}
+        title="Register QMS Installation"
+        subtitle="Authorize a physical branch server installation for cloud event ingestion"
+      >
+        <div className="standard-form">
+          <div className="form-group">
+            <label htmlFor="inst-code-input">Installation Code</label>
+            <input
+              id="inst-code-input"
+              type="text"
+              value={instCodeInput}
+              onChange={(e) => setInstCodeInput(e.target.value)}
+              placeholder="e.g. branch_main_server"
+            />
+          </div>
+          <div className="form-group">
+            <label htmlFor="inst-name-input">Display Name</label>
+            <input
+              id="inst-name-input"
+              type="text"
+              value={instNameInput}
+              onChange={(e) => setInstNameInput(e.target.value)}
+              placeholder="Branch Main Server #1"
+            />
+          </div>
+          <div className="form-group">
+            <label htmlFor="inst-key-input">Raw API Key (minimum 32 characters)</label>
+            <input
+              id="inst-key-input"
+              type="text"
+              value={instKeyInput}
+              onChange={(e) => setInstKeyInput(e.target.value)}
+              placeholder="QMS_INST_..."
+            />
+            <span className="field-hint">
+              Stored using SHA-256 hash. The physical branch computer will store this using Windows DPAPI.
+            </span>
+          </div>
+          <div className="modal-actions">
+            <button type="button" className="btn btn-secondary" onClick={() => setRegisterInstModal(false)}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-primary" onClick={handleRegisterInstallation}>
+              Confirm Registration
+            </button>
           </div>
         </div>
-      )}
+      </Modal>
+
+      {/* Suspend Installation Modal */}
+      <Modal
+        isOpen={Boolean(suspendInstModal)}
+        onClose={() => {
+          setSuspendInstModal(null);
+          setSuspendReason('');
+        }}
+        title="Suspend Branch Installation"
+        subtitle={suspendInstModal ? `Installation: ${suspendInstModal.installation_code}` : undefined}
+      >
+        <div className="standard-form">
+          <div className="form-group">
+            <label htmlFor="suspend-reason-input">Reason for Suspension</label>
+            <input
+              id="suspend-reason-input"
+              type="text"
+              value={suspendReason}
+              onChange={(e) => setSuspendReason(e.target.value)}
+              placeholder="Scheduled maintenance, temporary sync pause…"
+            />
+            <span className="field-hint">
+              Suspending temporarily pauses cloud ingestion (HTTP 403). Unlike revocation, a suspended installation can be reactivated later.
+            </span>
+          </div>
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setSuspendInstModal(null);
+                setSuspendReason('');
+              }}
+            >
+              Cancel
+            </button>
+            <button type="button" className="btn btn-primary" onClick={handleSuspendInstallation}>
+              Suspend Installation
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Reactivate Installation Modal */}
+      <Modal
+        isOpen={Boolean(reactivateInstModal)}
+        onClose={() => {
+          setReactivateInstModal(null);
+          setReactivateReason('');
+        }}
+        title="Reactivate Suspended Installation"
+        subtitle={reactivateInstModal ? `Installation: ${reactivateInstModal.installation_code}` : undefined}
+      >
+        <div className="standard-form">
+          <div className="form-group">
+            <label htmlFor="reactivate-reason-input">Reason for Reactivation</label>
+            <input
+              id="reactivate-reason-input"
+              type="text"
+              value={reactivateReason}
+              onChange={(e) => setReactivateReason(e.target.value)}
+              placeholder="Maintenance complete, resume branch sync…"
+            />
+            <span className="field-hint">
+              Reactivation resumes cloud synchronization for this suspended installation and records an audit trail entry.
+            </span>
+          </div>
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setReactivateInstModal(null);
+                setReactivateReason('');
+              }}
+            >
+              Cancel
+            </button>
+            <button type="button" className="btn btn-primary" onClick={handleReactivateInstallation}>
+              Confirm Reactivation
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Revoke Installation Modal */}
-      {revokeInstModal && (
-        <div className="modal-backdrop" onClick={() => setRevokeInstModal(null)}>
-          <div className="modal-container" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Revoke Installation Credentials</h3>
-              <button className="icon-button modal-close" onClick={() => setRevokeInstModal(null)} aria-label="Close dialog">
-                <X size={18} />
-              </button>
-            </div>
-            <div className="modal-body">
-              <p style={{ color: 'var(--red-text)', fontSize: 13, marginBottom: 12 }}>
-                Revoking this installation will immediately deny edge ingestion from this terminal.
-              </p>
-              <label>Reason for Revocation</label>
-              <input
-                type="text"
-                value={revokeReason}
-                onChange={(e) => setRevokeReason(e.target.value)}
-                placeholder="Hardware decommissioning, security rotation..."
-              />
-              <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
-                <button className="btn btn-danger" onClick={handleRevokeInstallation}>
-                  Revoke Now
-                </button>
-                <button className="btn btn-secondary" onClick={() => setRevokeInstModal(null)}>
-                  Cancel
-                </button>
-              </div>
-            </div>
+      <Modal
+        isOpen={Boolean(revokeInstModal)}
+        onClose={() => {
+          setRevokeInstModal(null);
+          setRevokeReason('');
+        }}
+        title="Revoke Installation Credentials"
+        subtitle={revokeInstModal ? `Installation: ${revokeInstModal.installation_code}` : undefined}
+      >
+        <div className="standard-form">
+          <div className="inline-error" style={{ marginTop: 0 }}>
+            <AlertCircle size={15} />
+            <span>
+              Revoking this installation is permanent and irreversible. Its credentials will remain invalid forever and cannot be reactivated; reconnecting requires a new activation code or registration.
+            </span>
+          </div>
+          <div className="form-group">
+            <label htmlFor="revoke-reason-input">Reason for Revocation</label>
+            <input
+              id="revoke-reason-input"
+              type="text"
+              value={revokeReason}
+              onChange={(e) => setRevokeReason(e.target.value)}
+              placeholder="Hardware decommissioning, suspected key compromise…"
+            />
+          </div>
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setRevokeInstModal(null);
+                setRevokeReason('');
+              }}
+            >
+              Cancel
+            </button>
+            <button type="button" className="btn btn-danger" onClick={handleRevokeInstallation}>
+              Permanently Revoke
+            </button>
           </div>
         </div>
-      )}
+      </Modal>
 
       {/* Rotate Key Modal */}
-      {rotateKeyModal && (
-        <div className="modal-backdrop" onClick={() => setRotateKeyModal(null)}>
-          <div className="modal-container" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Rotate Installation Credentials</h3>
-              <button className="icon-button modal-close" onClick={() => setRotateKeyModal(null)} aria-label="Close dialog">
-                <X size={18} />
-              </button>
-            </div>
-            <div className="modal-body">
-              <label>New Raw API Key (minimum 32 characters)</label>
-              <input
-                type="text"
-                value={newKeyInput}
-                onChange={(e) => setNewKeyInput(e.target.value)}
-                placeholder="QMS_INST_NEW_KEY_..."
-              />
-              <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
-                <button className="btn btn-primary" onClick={handleRotateKey}>
-                  Confirm Rotation
-                </button>
-                <button className="btn btn-secondary" onClick={() => setRotateKeyModal(null)}>
-                  Cancel
-                </button>
-              </div>
-            </div>
+      <Modal
+        isOpen={Boolean(rotateKeyModal)}
+        onClose={() => setRotateKeyModal(null)}
+        title="Rotate Installation Credentials"
+        subtitle={rotateKeyModal ? `Installation: ${rotateKeyModal.installation_code}` : undefined}
+      >
+        <div className="standard-form">
+          <div className="form-group">
+            <label htmlFor="rotate-key-input">New Raw API Key (minimum 32 characters)</label>
+            <input
+              id="rotate-key-input"
+              type="text"
+              value={newKeyInput}
+              onChange={(e) => setNewKeyInput(e.target.value)}
+              placeholder="QMS_INST_NEW_KEY_..."
+            />
+          </div>
+          <div className="modal-actions">
+            <button type="button" className="btn btn-secondary" onClick={() => setRotateKeyModal(null)}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-primary" onClick={handleRotateKey}>
+              Confirm Rotation
+            </button>
           </div>
         </div>
-      )}
+      </Modal>
     </div>
   );
 }

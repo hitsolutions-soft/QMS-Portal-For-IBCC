@@ -1,95 +1,317 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useMemo } from 'react';
 import {
+  LayoutDashboard,
   Building2,
   Activity,
-  ShieldCheck,
-  ClipboardList,
   Monitor,
+  ArrowLeft,
   ArrowUpRight,
   Plus,
-  Send,
-  LockKeyhole,
-  CheckCircle2,
-  Radio,
   RefreshCw,
-  Layers,
-  Cpu,
+  ExternalLink,
+  Wifi,
+  WifiOff,
+  CheckCircle2,
+  Ticket,
+  Clock,
+  SkipForward,
+  BarChart3,
+  AlertCircle,
 } from 'lucide-react';
 import type {
   AuditLog,
+  Branch,
   PageId,
   PortalAccess,
   PortalRole,
   ExecutiveMetrics,
   BranchMonitoringCard,
-  DepartmentMonitoring,
+  CounterMonitoring,
   TicketAuditEvent,
+  BranchComparisonRecord,
+  AnalyticsExecutivePayload,
+  CounterUtilizationRecord,
 } from '../lib/types';
 import {
   loadExecutiveMetrics,
   loadBranchMonitoringCards,
-  loadDepartmentMonitoring,
+  loadCounterMonitoring,
   loadRecentOperationalEvents,
+  loadAnalyticsBranchComparison,
+  loadAnalyticsExecutiveSummary,
+  loadAnalyticsCounterUtilization,
 } from '../lib/data';
-import { canManageBranches, canManageUsers } from '../lib/permissions';
+import { canManageBranches } from '../lib/permissions';
 import { supabase } from '../lib/supabase';
 import { StatCard } from '../components/common/StatCard';
 import { Badge } from '../components/common/Badge';
 import { EmptyState } from '../components/common/EmptyState';
+import { PageHeader } from '../components/common/PageHeader';
+import { Skeleton, TableSkeleton } from '../components/common/LoadingSkeleton';
+import { OperationalDatePicker } from '../components/common/OperationalDatePicker';
+import {
+  OPERATIONAL_TIMEZONE,
+  formatOperationalDateLabel,
+  getKarachiDateOffsetString,
+  getKarachiDayBounds,
+  useOperationalDate,
+} from '../lib/operationalDate';
 
 interface ExecutiveDashboardProps {
   access: PortalAccess;
   logs: AuditLog[];
   roles: PortalRole[];
   hasGlobalAccess: boolean;
+  isDevBypass?: boolean;
+  selectedBranchId: string | null;
+  onChangeSelectedBranch: (branchId: string | null) => void;
+  onOpenBranchInNewTab: (branchId: string, page?: PageId) => void;
   onNavigate: (page: PageId) => void;
-  onSelectBranch?: (branchId: string) => void;
+  onOpenBranchDetail: (branchId: string) => void;
   onOpenAddBranch: () => void;
   onOpenInviteUser: () => void;
 }
 
+type TrendWindowDays = 7 | 14 | 30;
+
+const EMPTY_EXECUTIVE_METRICS: ExecutiveMetrics = {
+  total_branches: 0,
+  active_branches: 0,
+  connected_branches: 0,
+  offline_branches: 0,
+  active_tickets: 0,
+  waiting_tickets: 0,
+  serving_tickets: 0,
+  held_tickets: 0,
+  stale_unresolved_tickets: 0,
+  active_counters: 0,
+  offline_counters: 0,
+  completed_today: 0,
+  skipped_today: 0,
+  issued_today: 0,
+  avg_wait_seconds: 0,
+};
+
+/** Mirrors private.branch_heartbeat_fresh_interval() (45 s = 9 missed 5-second heartbeats). */
+const BRANCH_HEARTBEAT_WINDOW_LABEL = '45 s';
+/** Connectivity cards are re-read on this cadence so silent (stopped) branches flip offline. */
+const TELEMETRY_POLL_MS = 15_000;
+/** Safety-net full refresh for the live (today) view. */
+const LIVE_FULL_REFRESH_MS = 60_000;
+/** Realtime bursts (e.g. a 100-event sync batch) are coalesced into one refresh. */
+const REALTIME_COALESCE_MS = 750;
+
+/**
+ * Connectivity is evaluated server-side against server time
+ * (private.branch_heartbeat_fresh_interval), so client clock skew never
+ * flips a branch online/offline.
+ */
+function isBranchHeartbeatOnline(telemetry: BranchMonitoringCard | null): boolean {
+  return Boolean(telemetry?.is_connected);
+}
+
+function formatSyncTimestamp(iso: string | null | undefined): string {
+  if (!iso) return 'No heartbeat yet';
+  try {
+    return new Date(iso).toLocaleString('en-US', {
+      timeZone: OPERATIONAL_TIMEZONE,
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function formatDuration(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return '—';
+  if (sec <= 0) return '0s';
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  if (m === 0) return `${s}s`;
+  return `${m}m ${s}s`;
+}
+
+function buildSmoothPath(points: Array<{ x: number; y: number }>): string {
+  if (points.length === 0) return '';
+  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
+  let d = `M ${points[0].x} ${points[0].y}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const midX = (p0.x + p1.x) / 2;
+    d += ` C ${midX} ${p0.y}, ${midX} ${p1.y}, ${p1.x} ${p1.y}`;
+  }
+  return d;
+}
+
+function formatEventTitle(eventType: string): string {
+  const labels: Record<string, string> = {
+    'ticket.created': 'Ticket printed',
+    'ticket.issued': 'Ticket printed',
+    'ticket.called': 'Ticket called',
+    'ticket.recalled': 'Ticket recalled',
+    'ticket.serving': 'Ticket serving',
+    'ticket.completed': 'Ticket served',
+    'ticket.skipped': 'Ticket skipped',
+    'ticket.held': 'Ticket held',
+    'ticket.cancelled': 'Ticket cancelled',
+    'ticket.transferred': 'Ticket transferred',
+    'counter.status_changed': 'Counter status updated',
+    'counter.login': 'Operator signed in',
+    'counter.logout': 'Operator signed out',
+    'operator.login': 'Operator signed in',
+    'operator.logout': 'Operator signed out',
+  };
+  if (labels[eventType]) return labels[eventType];
+  return eventType
+    .replaceAll('.', ' ')
+    .replaceAll('_', ' ')
+    .replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function formatEventDetail(evt: TicketAuditEvent): string {
+  const ticketNo = typeof evt.payload?.ticket_number === 'string' ? evt.payload.ticket_number : '';
+  const counterName = typeof evt.payload?.counter_name === 'string' ? evt.payload.counter_name : '';
+  const status = typeof evt.payload?.status === 'string' ? evt.payload.status : '';
+  const actor = evt.actor?.username || '';
+
+  const parts: string[] = [];
+  if (ticketNo) parts.push(`Ticket ${ticketNo}`);
+  if (counterName) parts.push(counterName);
+  else if (actor) parts.push(actor);
+  if (status) parts.push(`Status: ${status}`);
+
+  return parts.length > 0 ? parts.join(' · ') : 'Branch activity recorded';
+}
+
 export function ExecutiveDashboard({
-  access: _access,
+  access,
   logs: _logs,
   roles,
   hasGlobalAccess: _hasGlobalAccess,
+  isDevBypass = false,
+  selectedBranchId,
+  onChangeSelectedBranch,
+  onOpenBranchInNewTab,
   onNavigate,
-  onSelectBranch,
+  onOpenBranchDetail,
   onOpenAddBranch,
-  onOpenInviteUser,
+  onOpenInviteUser: _onOpenInviteUser,
 }: ExecutiveDashboardProps) {
   const canAddBranch = canManageBranches(roles);
-  const canInvite = canManageUsers(roles);
 
   const [metrics, setMetrics] = useState<ExecutiveMetrics | null>(null);
   const [branchCards, setBranchCards] = useState<BranchMonitoringCard[]>([]);
-  const [departments, setDepartments] = useState<DepartmentMonitoring[]>([]);
+  const [todayComparison, setTodayComparison] = useState<BranchComparisonRecord[]>([]);
+  const [branchAnalytics, setBranchAnalytics] = useState<AnalyticsExecutivePayload | null>(null);
+  const [counterUtilization, setCounterUtilization] = useState<CounterUtilizationRecord[]>([]);
+  const [counters, setCounters] = useState<CounterMonitoring[]>([]);
   const [recentEvents, setRecentEvents] = useState<TicketAuditEvent[]>([]);
+  const [trendDays, setTrendDays] = useState<TrendWindowDays>(30);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  const [dashboardError, setDashboardError] = useState('');
+  const [, setLastUpdated] = useState<Date>(new Date());
   const [realtimeActive, setRealtimeActive] = useState(false);
 
   const isMountedRef = useRef(true);
+  const selectedBranch: Branch | null = useMemo(
+    () => (selectedBranchId ? access.branches.find((b) => b.id === selectedBranchId) ?? null : null),
+    [access.branches, selectedBranchId]
+  );
+
+  const { today, selectedDate, isToday: viewingToday, setSelectedDate } = useOperationalDate();
+  // The All Branches view always shows today's live data; individual branch
+  // dashboards can be pinned to a historical Asia/Karachi date.
+  const viewDate = selectedBranchId ? selectedDate : today;
+  const isLiveView = !selectedBranchId || viewingToday;
+  const viewKey = `${selectedBranchId ?? 'all'}|${viewDate}|${trendDays}`;
+
+  const viewKeyRef = useRef(viewKey);
+  viewKeyRef.current = viewKey;
+  const inFlightRef = useRef<Promise<void> | null>(null);
+  const rerunRef = useRef(false);
 
   async function fetchDashboardData(silent = false) {
-    if (!silent) setRefreshing(true);
+    if (isDevBypass) {
+      setMetrics(EMPTY_EXECUTIVE_METRICS);
+      setBranchCards([]);
+      setTodayComparison([]);
+      setBranchAnalytics(null);
+      setCounterUtilization([]);
+      setCounters([]);
+      setRecentEvents([]);
+      setDashboardError('');
+      setLastUpdated(new Date());
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+
+    const requestKey = viewKey;
+    const isCurrent = () => isMountedRef.current && viewKeyRef.current === requestKey;
+
+    if (!silent) {
+      setRefreshing(true);
+      setLoading(true);
+    }
+    setDashboardError('');
+
     try {
-      const [m, b, d, e] = await Promise.all([
-        loadExecutiveMetrics(),
-        loadBranchMonitoringCards(),
-        loadDepartmentMonitoring(),
-        loadRecentOperationalEvents({ limit: 10 }),
-      ]);
-      if (isMountedRef.current) {
-        setMetrics(m);
-        setBranchCards(b);
-        setDepartments(d);
-        setRecentEvents(e);
-        setLastUpdated(new Date());
+      if (!selectedBranchId) {
+        // Level 1: All Branches Dashboard — today's (Asia/Karachi) live data
+        const [m, b, cmp] = await Promise.all([
+          loadExecutiveMetrics(undefined, viewDate),
+          loadBranchMonitoringCards(),
+          loadAnalyticsBranchComparison(viewDate, viewDate),
+        ]);
+        if (isCurrent()) {
+          setMetrics(m);
+          setBranchCards(b);
+          setTodayComparison(cmp);
+          setBranchAnalytics(null);
+          setCounterUtilization([]);
+          setCounters([]);
+          setRecentEvents([]);
+          setLastUpdated(new Date());
+        }
+      } else {
+        // Level 2: Individual Branch View (strictly isolated to selectedBranchId)
+        // KPIs, counter output and activity are for the selected Karachi day;
+        // the trend window ends on that day.
+        const trendStart = getKarachiDateOffsetString(trendDays - 1, viewDate);
+        const bounds = getKarachiDayBounds(viewDate);
+        const [m, b, c, e, analytics, util] = await Promise.all([
+          loadExecutiveMetrics(selectedBranchId, viewDate),
+          loadBranchMonitoringCards(),
+          loadCounterMonitoring(selectedBranchId),
+          loadRecentOperationalEvents({
+            limit: 8,
+            branchId: selectedBranchId,
+            occurredFrom: bounds.start,
+            occurredBefore: bounds.end,
+          }),
+          loadAnalyticsExecutiveSummary(selectedBranchId, trendStart, viewDate),
+          loadAnalyticsCounterUtilization(selectedBranchId, viewDate, viewDate),
+        ]);
+        if (isCurrent()) {
+          setMetrics(m);
+          setBranchCards(b);
+          setCounters(c);
+          setRecentEvents(e);
+          setBranchAnalytics(analytics);
+          setCounterUtilization(util);
+          setLastUpdated(new Date());
+        }
       }
     } catch (err) {
-      console.error('Failed to load live executive dashboard metrics:', err);
+      console.error('Failed to load dashboard data:', err);
+      if (isCurrent()) {
+        setDashboardError(err instanceof Error ? err.message : 'Unable to refresh dashboard data.');
+      }
     } finally {
       if (isMountedRef.current) {
         setLoading(false);
@@ -98,27 +320,93 @@ export function ExecutiveDashboard({
     }
   }
 
-  // Initial load and Realtime setup
+  // Latest closures for the non-overlapping refresh scheduler.
+  const fetchRef = useRef(fetchDashboardData);
+  fetchRef.current = fetchDashboardData;
+
+  /** Non-overlapping refresh: concurrent requests collapse into one follow-up run. */
+  function requestRefresh(silent = true): Promise<void> {
+    if (inFlightRef.current) {
+      rerunRef.current = true;
+      return inFlightRef.current;
+    }
+    const run = (async () => {
+      try {
+        await fetchRef.current(silent);
+      } finally {
+        inFlightRef.current = null;
+        if (rerunRef.current && isMountedRef.current) {
+          rerunRef.current = false;
+          void requestRefresh(true);
+        }
+      }
+    })();
+    inFlightRef.current = run;
+    return run;
+  }
+
+  /** Lightweight connectivity-only refresh (heartbeat telemetry). */
+  const telemetryInFlightRef = useRef(false);
+  async function refreshTelemetry() {
+    if (isDevBypass || telemetryInFlightRef.current) return;
+    telemetryInFlightRef.current = true;
+    try {
+      const cards = await loadBranchMonitoringCards();
+      if (isMountedRef.current) setBranchCards(cards);
+    } catch (err) {
+      console.warn('Branch connectivity refresh failed:', err);
+    } finally {
+      telemetryInFlightRef.current = false;
+    }
+  }
+  const refreshTelemetryRef = useRef(refreshTelemetry);
+  refreshTelemetryRef.current = refreshTelemetry;
+  const requestRefreshRef = useRef(requestRefresh);
+  requestRefreshRef.current = requestRefresh;
+
   useEffect(() => {
     isMountedRef.current = true;
+    rerunRef.current = false;
     void fetchDashboardData();
 
-    if (!supabase) return;
+    if (!supabase || isDevBypass) {
+      return () => {
+        isMountedRef.current = false;
+      };
+    }
 
-    // Supabase Realtime channel subscription across operational tables
+    let dataTimer: ReturnType<typeof setTimeout> | undefined;
+    let telemetryTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleData = () => {
+      if (dataTimer) return;
+      dataTimer = setTimeout(() => {
+        dataTimer = undefined;
+        void requestRefreshRef.current(true);
+      }, REALTIME_COALESCE_MS);
+    };
+    const scheduleTelemetry = () => {
+      if (telemetryTimer) return;
+      telemetryTimer = setTimeout(() => {
+        telemetryTimer = undefined;
+        void refreshTelemetryRef.current();
+      }, REALTIME_COALESCE_MS);
+    };
+
     const channel = supabase
-      .channel('executive-dashboard-realtime')
+      .channel(`executive-dashboard-realtime-${selectedBranchId || 'all'}-${viewDate}-${trendDays}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_current_tickets' }, () => {
-        void fetchDashboardData(true);
+        if (isLiveView) scheduleData();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_current_counters' }, () => {
-        void fetchDashboardData(true);
+        if (isLiveView) scheduleData();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_daily_summaries' }, () => {
-        void fetchDashboardData(true);
+        // Late (offline-buffered) syncs can still change a historical day.
+        scheduleData();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_installation_telemetry' }, () => {
-        void fetchDashboardData(true);
+        // Heartbeats only affect connectivity: never trigger a full reload.
+        scheduleTelemetry();
       })
       .subscribe((status) => {
         if (isMountedRef.current) {
@@ -126,395 +414,1039 @@ export function ExecutiveDashboard({
         }
       });
 
-    // Fallback periodic poll every 30 seconds
-    const interval = setInterval(() => {
-      void fetchDashboardData(true);
-    }, 30000);
+    const telemetryInterval = setInterval(() => {
+      void refreshTelemetryRef.current();
+    }, TELEMETRY_POLL_MS);
+    const fullInterval = isLiveView
+      ? setInterval(() => {
+          void requestRefreshRef.current(true);
+        }, LIVE_FULL_REFRESH_MS)
+      : undefined;
 
     return () => {
       isMountedRef.current = false;
-      clearInterval(interval);
+      if (dataTimer) clearTimeout(dataTimer);
+      if (telemetryTimer) clearTimeout(telemetryTimer);
+      clearInterval(telemetryInterval);
+      if (fullInterval) clearInterval(fullInterval);
       if (supabase) void supabase.removeChannel(channel);
     };
-  }, []);
+  }, [isDevBypass, selectedBranchId, trendDays, viewDate, isLiveView]);
 
-  return (
-    <div className="module-container">
-      {/* Live Operational Status Toolbar */}
-      <div className="toolbar-card">
-        <div className="toolbar-left">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--navy-900)' }}>
-              Live Operations Executive Control
-            </span>
-            <div className={`realtime-indicator ${realtimeActive ? 'live' : 'connecting'}`}>
-              <span className="status-dot" style={{ background: realtimeActive ? 'var(--green-dot)' : 'var(--amber-dot)' }} />
-              <span style={{ font: '600 10px var(--mono)', color: realtimeActive ? 'var(--green-text)' : 'var(--amber-text)' }}>
-                {realtimeActive ? 'SUPABASE REALTIME ACTIVE' : 'CONNECTING REALTIME STREAM'}
-              </span>
+  // All Branches ranked rows (dynamic, never hard-coded)
+  const rankedBranches = useMemo(() => {
+    const cardMap = new Map(branchCards.map((c) => [c.branch_id, c]));
+    const cmpMap = new Map(todayComparison.map((c) => [c.branch_id, c]));
+
+    const rows = access.branches.map((branch) => {
+      const telemetry = cardMap.get(branch.id) ?? null;
+      const todayStats = cmpMap.get(branch.id) ?? null;
+      const isOnline = isBranchHeartbeatOnline(telemetry);
+      const todayVolume = todayStats?.total_issued ?? 0;
+      const servedToday = todayStats?.total_completed ?? telemetry?.completed_today ?? 0;
+      const skippedToday = todayStats?.total_skipped ?? 0;
+      const activeCounters = telemetry?.active_counters ?? 0;
+      const totalCounters = telemetry?.total_counters ?? 0;
+      const waitingTickets = telemetry?.waiting_tickets ?? 0;
+      const servingTickets = telemetry?.serving_tickets ?? 0;
+      const lastContact = telemetry?.last_heartbeat_at || telemetry?.last_ingested_at || null;
+
+      return {
+        branch,
+        telemetry,
+        isOnline,
+        todayVolume,
+        servedToday,
+        skippedToday,
+        activeCounters,
+        totalCounters,
+        waitingTickets,
+        servingTickets,
+        lastContact,
+      };
+    });
+
+    rows.sort((a, b) => {
+      if (b.todayVolume !== a.todayVolume) return b.todayVolume - a.todayVolume;
+      if (b.servedToday !== a.servedToday) return b.servedToday - a.servedToday;
+      if (Number(b.isOnline) !== Number(a.isOnline)) return Number(b.isOnline) - Number(a.isOnline);
+      if (b.activeCounters !== a.activeCounters) return b.activeCounters - a.activeCounters;
+      return a.branch.name.localeCompare(b.branch.name);
+    });
+
+    return rows;
+  }, [access.branches, branchCards, todayComparison]);
+
+  const selectedTelemetry = useMemo(
+    () => (selectedBranchId ? branchCards.find((b) => b.branch_id === selectedBranchId) ?? null : null),
+    [branchCards, selectedBranchId]
+  );
+
+  // Merge live counter status with period throughput for Individual Branch Analytics View
+  const branchCounterRows = useMemo(() => {
+    const utilMap = new Map(counterUtilization.map((u) => [u.counter_id, u]));
+    const seenIds = new Set<string>();
+
+    const rows = counters.map((c) => {
+      seenIds.add(c.counter_id);
+      const u = utilMap.get(c.counter_id);
+      return {
+        counterId: c.counter_id,
+        counterName: c.counter_name,
+        counterNumber: c.counter_number,
+        operatorUsername: c.operator_username || (u?.operator_username && u.operator_username !== 'Unassigned' ? u.operator_username : null),
+        isOnline: c.is_online,
+        status: c.status,
+        currentTicketNumber: c.current_ticket_number,
+        ticketsServed: u?.tickets_served ?? 0,
+        avgServiceSeconds: u?.avg_service_seconds ?? 0,
+        lastSeenAt: c.last_seen_at,
+      };
+    });
+
+    for (const u of counterUtilization) {
+      if (seenIds.has(u.counter_id)) continue;
+      rows.push({
+        counterId: u.counter_id,
+        counterName: u.counter_name,
+        counterNumber: u.counter_number,
+        operatorUsername: u.operator_username && u.operator_username !== 'Unassigned' ? u.operator_username : null,
+        isOnline: u.is_online,
+        status: (u.status as CounterMonitoring['status']) || 'offline',
+        currentTicketNumber: null,
+        ticketsServed: u.tickets_served,
+        avgServiceSeconds: u.avg_service_seconds,
+        lastSeenAt: u.last_seen_at || '',
+      });
+    }
+
+    rows.sort((a, b) => {
+      if (b.ticketsServed !== a.ticketsServed) return b.ticketsServed - a.ticketsServed;
+      if (Number(b.isOnline) !== Number(a.isOnline)) return Number(b.isOnline) - Number(a.isOnline);
+      return a.counterNumber - b.counterNumber;
+    });
+
+    return rows;
+  }, [counters, counterUtilization]);
+
+  // Smooth SVG trend chart for Individual Branch Analytics View
+  const trendChart = useMemo(() => {
+    const width = 620;
+    const height = 225;
+    const padLeft = 40;
+    const padRight = 22;
+    const padTop = 18;
+    const padBottom = 34;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+
+    const raw = branchAnalytics?.daily_trends ?? [];
+    const series = raw.slice(-14);
+    const maxVal = Math.max(4, ...series.map((p) => Math.max(p.issued, p.completed)));
+    const yMax = Math.ceil(maxVal / 4) * 4;
+    const yTicks = [0, Math.round(yMax * 0.25), Math.round(yMax * 0.5), Math.round(yMax * 0.75), yMax];
+
+    const coords = series.map((pt, idx) => {
+      const x =
+        series.length === 1
+          ? padLeft + plotW / 2
+          : padLeft + (idx / (series.length - 1)) * plotW;
+      return {
+        label: pt.summary_date.slice(5),
+        fullDate: pt.summary_date,
+        issued: pt.issued,
+        completed: pt.completed,
+        x,
+        yIssued: padTop + plotH - (pt.issued / yMax) * plotH,
+        yCompleted: padTop + plotH - (pt.completed / yMax) * plotH,
+      };
+    });
+
+    const lineIssued = buildSmoothPath(coords.map((c) => ({ x: c.x, y: c.yIssued })));
+    const lineCompleted = buildSmoothPath(coords.map((c) => ({ x: c.x, y: c.yCompleted })));
+    const baselineY = padTop + plotH;
+    const areaIssued =
+      coords.length > 1
+        ? `${lineIssued} L ${coords[coords.length - 1].x} ${baselineY} L ${coords[0].x} ${baselineY} Z`
+        : '';
+
+    return { width, height, padLeft, padRight, padTop, plotH, yMax, yTicks, coords, lineIssued, lineCompleted, areaIssued };
+  }, [branchAnalytics]);
+
+  const registeredCount = access.branches.length;
+  const activeRegistrySummary = useMemo(() => {
+    const active = access.branches.filter((b) => b.status === 'active').length;
+    const maintenance = access.branches.filter((b) => b.status === 'maintenance').length;
+    const inactive = access.branches.filter((b) => b.status === 'inactive').length;
+    const parts = [`${active} active`];
+    if (maintenance > 0) parts.push(`${maintenance} maintenance`);
+    if (inactive > 0) parts.push(`${inactive} inactive`);
+    return parts.join(' · ');
+  }, [access.branches]);
+
+  const onlineBranchesCount = useMemo(
+    () => rankedBranches.filter((r) => r.isOnline).length,
+    [rankedBranches]
+  );
+  const offlineBranchesCount = Math.max(0, registeredCount - onlineBranchesCount);
+
+  const totalCountersCount = metrics
+    ? metrics.active_counters + metrics.offline_counters
+    : counters.length;
+  const onlineCountersCount = metrics?.active_counters ?? counters.filter((c) => c.is_online).length;
+  const offlineCountersCount = Math.max(0, totalCountersCount - onlineCountersCount);
+
+  const selectedBranchOnline = isBranchHeartbeatOnline(selectedTelemetry);
+  const selectedLastContact =
+    selectedTelemetry?.last_heartbeat_at || selectedTelemetry?.last_ingested_at || null;
+
+  const karachiDate = viewDate;
+  const karachiDateLabel = formatOperationalDateLabel(viewDate);
+  const trendStartDate = getKarachiDateOffsetString(trendDays - 1, viewDate);
+  const dayLabel = isLiveView ? 'today' : karachiDateLabel;
+  const countersUsedOnDay = counterUtilization.filter((u) => u.tickets_served > 0).length;
+
+  const branchSummary = branchAnalytics?.summary ?? null;
+  const effectiveAvgWait =
+    (metrics?.avg_wait_seconds ?? 0) > 0
+      ? metrics?.avg_wait_seconds
+      : branchSummary?.avg_wait_seconds;
+
+  // Shared compact Branch Selector rendered inside the Dashboard header
+  const headerBranchSelector = (
+    <div className="dashboard-header-switcher">
+      <Building2 size={14} style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+      <select
+        id="dashboard-branch-switcher"
+        aria-label="Select branch view"
+        className="dashboard-header-select"
+        value={selectedBranchId ?? 'all'}
+        onChange={(e) => onChangeSelectedBranch(e.target.value === 'all' ? null : e.target.value)}
+      >
+        <option value="all">All Branches ({registeredCount})</option>
+        {access.branches.map((branch) => (
+          <option key={branch.id} value={branch.id}>
+            {branch.name} ({branch.code})
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+
+  // =========================================================================
+  // LEVEL 2: INDIVIDUAL BRANCH ANALYTICS VIEW
+  // =========================================================================
+  if (selectedBranch) {
+    return (
+      <div className="module-container">
+        <PageHeader
+          icon={<Building2 size={20} />}
+          title={selectedBranch.name}
+          subtitle={`Code: ${selectedBranch.code} · ${selectedBranch.timezone} · Individual branch operations and analytics`}
+          badge={
+            <div className="dashboard-status-badges">
+              <Badge
+                variant={
+                  selectedBranch.status === 'active'
+                    ? 'blue'
+                    : selectedBranch.status === 'maintenance'
+                    ? 'amber'
+                    : 'red'
+                }
+              >
+                {selectedBranch.status.toUpperCase()}
+              </Badge>
+              <Badge variant={selectedBranchOnline ? 'green' : 'gray'} dot>
+                {selectedBranchOnline ? 'ONLINE' : 'OFFLINE'}
+              </Badge>
             </div>
+          }
+          actions={
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onChangeSelectedBranch(null)}
+              >
+                <ArrowLeft size={14} /> All Branches
+              </button>
+              {headerBranchSelector}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onOpenBranchInNewTab(selectedBranch.id, 'dashboard')}
+                title={`Open ${selectedBranch.name} in a separate browser tab`}
+              >
+                <ExternalLink size={14} /> Open in New Tab
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                title="Refresh branch analytics"
+                onClick={() => void requestRefresh(false)}
+                disabled={refreshing}
+                aria-label="Refresh branch analytics"
+              >
+                <RefreshCw size={15} className={refreshing ? 'spin' : ''} />
+              </button>
+            </>
+          }
+        />
+
+        {/* Compact Branch Operational Context & Trend Window Strip */}
+        <div className="dashboard-branch-meta">
+          <div className="dashboard-branch-meta-left">
+            <div className={`realtime-indicator ${isLiveView ? (realtimeActive ? 'live' : 'connecting') : 'historical'}`}>
+              <span
+                className="status-dot"
+                style={{
+                  width: 6,
+                  height: 6,
+                  background: !isLiveView
+                    ? 'var(--slate-dot, #94a3b8)'
+                    : realtimeActive
+                    ? 'var(--green-dot)'
+                    : 'var(--amber-dot)',
+                }}
+              />
+              <span>{!isLiveView ? 'HISTORICAL' : realtimeActive ? 'LIVE' : 'UPDATING'}</span>
+            </div>
+            <span className="dashboard-meta-item">
+              Last Heartbeat / Sync: <strong>{formatSyncTimestamp(selectedLastContact)}</strong>
+            </span>
+            <span className="dashboard-meta-sep" aria-hidden="true">·</span>
+            <span className="dashboard-meta-item">
+              Date: <strong>{karachiDateLabel} (PKT)</strong>
+            </span>
+          </div>
+
+          <div className="dashboard-branch-meta-right">
+            <OperationalDatePicker
+              id="branch-dashboard-date"
+              value={viewDate}
+              today={today}
+              onChange={setSelectedDate}
+              disabled={refreshing && loading}
+            />
+            <div className="range-pill-group" role="group" aria-label="Trend period">
+              {([7, 14, 30] as TrendWindowDays[]).map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  className={`range-pill-btn ${trendDays === days ? 'active' : ''}`}
+                  onClick={() => setTrendDays(days)}
+                >
+                  {days}D
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => onOpenBranchDetail(selectedBranch.id)}
+            >
+              Branch Setup <ArrowUpRight size={13} />
+            </button>
           </div>
         </div>
 
-        <div className="toolbar-right">
-          <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--mono)' }}>
-            Updated: {lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-          </span>
-          <button
-            className="icon-button"
-            title="Refresh dashboard metrics"
-            onClick={() => void fetchDashboardData()}
-            disabled={refreshing}
-            aria-label="Refresh metrics"
-          >
-            <RefreshCw size={15} className={refreshing ? 'spin' : ''} />
-          </button>
-        </div>
-      </div>
-
-      {/* Primary KPI Grid (Actual Database Records) */}
-      <div className="metric-grid">
-        <StatCard
-          label="Registered Branches"
-          value={metrics ? String(metrics.total_branches) : '—'}
-          detail={
-            metrics
-              ? `${metrics.connected_branches} connected · ${metrics.offline_branches} offline`
-              : 'Verifying connectivity…'
-          }
-          icon={<Building2 size={18} />}
-          tone="blue"
-        />
-        <StatCard
-          label="Active In-Flight Tickets"
-          value={metrics ? String(metrics.active_tickets) : '—'}
-          detail={
-            metrics
-              ? `${metrics.waiting_tickets} waiting · ${metrics.serving_tickets} serving · ${metrics.held_tickets} held`
-              : 'Syncing queue state…'
-          }
-          icon={<ClipboardList size={18} />}
-          tone="amber"
-        />
-        <StatCard
-          label="Physical Service Counters"
-          value={metrics ? String(metrics.active_counters) : '—'}
-          detail={
-            metrics
-              ? `${metrics.active_counters} online · ${metrics.offline_counters} offline/closed`
-              : 'Polling hardware telemetry…'
-          }
-          icon={<Monitor size={18} />}
-          tone="violet"
-        />
-        <StatCard
-          label="Completed Today"
-          value={metrics ? String(metrics.completed_today) : '—'}
-          detail={
-            metrics
-              ? `${metrics.issued_today} issued · Avg wait: ${metrics.avg_wait_seconds}s`
-              : 'Aggregating daily summaries…'
-          }
-          icon={<CheckCircle2 size={18} />}
-          tone="green"
-        />
-      </div>
-
-      {/* Quick Action Bar for Authorized Admins */}
-      <div className="dashboard-action-bar">
-        <span className="action-bar-label">OPERATIONAL SHORTCUTS:</span>
-        <div className="action-buttons-wrap">
-          {canAddBranch && (
-            <button className="button button-primary" onClick={onOpenAddBranch}>
-              <Plus size={14} /> Register Branch
+        {dashboardError && (
+          <div className="notice-banner notice-error" role="alert">
+            <AlertCircle size={16} />
+            <span className="notice-error-body">{dashboardError}</span>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void fetchDashboardData()}>
+              Retry
             </button>
-          )}
-          {canInvite && (
-            <button className="button button-secondary" onClick={onOpenInviteUser}>
-              <Send size={14} /> Invite User
-            </button>
-          )}
-          <button className="button button-secondary" onClick={() => onNavigate('branches')}>
-            <Building2 size={14} /> Branch Directory
-          </button>
-          <button className="button button-secondary" onClick={() => onNavigate('audit')}>
-            <ShieldCheck size={14} /> Audit Trails
-          </button>
-          <button className="button button-secondary" onClick={() => onNavigate('settings')}>
-            <LockKeyhole size={14} /> Security Settings
-          </button>
-        </div>
-      </div>
+          </div>
+        )}
 
-      {/* Main 2-column Operational Layout */}
-      <div className="content-grid">
-        {/* Left Column: Branch Connectivity & Department Overview */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          {/* Branch Connectivity Overview */}
+        {!isLiveView && (
+          <div className="notice-banner notice-info" role="status">
+            <AlertCircle size={16} />
+            <span>
+              Showing historical data for <strong>{karachiDateLabel}</strong> (Asia/Karachi). Live counter status is
+              hidden. For multi-day periods use Reports.
+            </span>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedDate(null)}>
+              Back to Today
+            </button>
+          </div>
+        )}
+
+        {/* Branch-Only 5-Card KPI Strip (Zero cross-branch or overall KPIs) */}
+        <div className="metric-grid-5">
+          <StatCard
+            label={isLiveView ? "Today's Ticket Volume" : 'Ticket Volume'}
+            value={metrics ? String(metrics.issued_today) : '—'}
+            detail={
+              metrics
+                ? isLiveView
+                  ? `${metrics.waiting_tickets} waiting · ${metrics.serving_tickets} serving`
+                  : `Printed on ${karachiDateLabel} · ${metrics.active_tickets} left unresolved`
+                : 'Loading queue…'
+            }
+            icon={<Ticket size={18} />}
+            tone="blue"
+            accent="blue"
+          />
+          <StatCard
+            label="Served Tickets"
+            value={metrics ? String(metrics.completed_today) : '—'}
+            detail={
+              branchSummary
+                ? `${branchSummary.total_completed} served (${branchSummary.completion_rate}%) in ${trendDays}d`
+                : `Completed ${dayLabel} (${karachiDateLabel})`
+            }
+            icon={<CheckCircle2 size={18} />}
+            tone="green"
+            accent={(metrics?.completed_today ?? 0) > 0 ? 'green' : 'none'}
+          />
+          <StatCard
+            label="Skipped Tickets"
+            value={metrics ? String(metrics.skipped_today) : '—'}
+            detail={
+              branchSummary
+                ? `${branchSummary.total_skipped} skipped in last ${trendDays}d`
+                : `Skipped ${dayLabel} (${karachiDateLabel})`
+            }
+            icon={<SkipForward size={18} />}
+            tone={(metrics?.skipped_today ?? 0) > 0 ? 'amber' : 'slate'}
+          />
+          <StatCard
+            label={isLiveView ? 'Online Counters' : 'Counters Used'}
+            value={
+              metrics
+                ? isLiveView
+                  ? `${onlineCountersCount} / ${totalCountersCount}`
+                  : `${countersUsedOnDay} / ${Math.max(totalCountersCount, counterUtilization.length)}`
+                : '—'
+            }
+            detail={
+              metrics
+                ? isLiveView
+                  ? `${metrics.serving_tickets} serving · ${offlineCountersCount} offline`
+                  : `Counters that served tickets on ${karachiDateLabel}`
+                : 'Checking branch counters…'
+            }
+            icon={<Monitor size={18} />}
+            tone="teal"
+            accent={(isLiveView ? onlineCountersCount : countersUsedOnDay) > 0 ? 'green' : 'none'}
+          />
+          <StatCard
+            label="Avg Wait Time"
+            value={formatDuration(effectiveAvgWait)}
+            detail={
+              branchSummary
+                ? `Median: ${formatDuration(branchSummary.p50_wait_seconds)} · ${branchSummary.sla_compliance_rate}% ≤ 15m`
+                : '15-minute service wait target'
+            }
+            icon={<Clock size={18} />}
+            tone="amber"
+          />
+        </div>
+
+        {/* Daily Service Trends & Branch Operational Statistics */}
+        <div className="dashboard-bento">
+          <div className="bento-col">
+            <section className="panel">
+              <div className="panel-heading">
+                <div>
+                  <h2>Daily Service Trends</h2>
+                  <p>
+                    Printed and served tickets at {selectedBranch.name} ({trendStartDate} to {karachiDate}, PKT)
+                  </p>
+                </div>
+                <div className="chart-legend">
+                  <span className="legend-item">
+                    <span className="legend-swatch" style={{ background: 'var(--chart-issued)' }} />
+                    Printed
+                  </span>
+                  <span className="legend-item">
+                    <span className="legend-swatch" style={{ background: 'var(--chart-completed)' }} />
+                    Served
+                  </span>
+                </div>
+              </div>
+
+              <div className="chart-panel-body">
+                {loading ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 0' }}>
+                    <Skeleton height="175px" borderRadius="10px" />
+                    <Skeleton height="14px" width="40%" />
+                  </div>
+                ) : trendChart.coords.length === 0 ? (
+                  <EmptyState
+                    icon={<BarChart3 size={22} />}
+                    title="No daily service records in this window"
+                    text={`No ticket summaries were recorded for ${selectedBranch.name} in the last ${trendDays} days.`}
+                    compact
+                  />
+                ) : (
+                  <div className="trend-chart-wrap">
+                    <svg
+                      className="trend-chart-svg"
+                      viewBox={`0 0 ${trendChart.width} ${trendChart.height}`}
+                      role="img"
+                      aria-label={`Daily service trends for ${selectedBranch.name}`}
+                    >
+                      <defs>
+                        <linearGradient id="branchDashboardAreaFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopOpacity="0.22" style={{ stopColor: 'var(--chart-issued)' }} />
+                          <stop offset="100%" stopOpacity="0.01" style={{ stopColor: 'var(--chart-issued)' }} />
+                        </linearGradient>
+                      </defs>
+
+                      {trendChart.yTicks.map((tick) => {
+                        const y =
+                          trendChart.padTop +
+                          trendChart.plotH -
+                          (tick / trendChart.yMax) * trendChart.plotH;
+                        return (
+                          <g key={tick}>
+                            <line
+                              x1={trendChart.padLeft}
+                              y1={y}
+                              x2={trendChart.width - trendChart.padRight}
+                              y2={y}
+                              strokeDasharray={tick === 0 ? undefined : '3 3'}
+                              style={{ stroke: 'var(--chart-grid)' }}
+                            />
+                            <text
+                              x={trendChart.padLeft - 8}
+                              y={y + 4}
+                              textAnchor="end"
+                              fontSize="10"
+                              style={{ fill: 'var(--chart-label)' }}
+                            >
+                              {tick}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {trendChart.areaIssued && (
+                        <path d={trendChart.areaIssued} fill="url(#branchDashboardAreaFill)" />
+                      )}
+
+                      <path
+                        d={trendChart.lineIssued}
+                        fill="none"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        style={{ stroke: 'var(--chart-issued)' }}
+                      />
+                      <path
+                        d={trendChart.lineCompleted}
+                        fill="none"
+                        strokeWidth="2.2"
+                        strokeDasharray="5 3"
+                        strokeLinecap="round"
+                        style={{ stroke: 'var(--chart-completed)' }}
+                      />
+
+                      {trendChart.coords.map((pt, idx) => {
+                        const showLabel =
+                          trendChart.coords.length <= 8 ||
+                          idx % 2 === 0 ||
+                          idx === trendChart.coords.length - 1;
+                        return (
+                          <g key={`${pt.fullDate}-${idx}`}>
+                            <circle cx={pt.x} cy={pt.yIssued} r="3.2" strokeWidth="1.5" style={{ fill: 'var(--chart-issued)', stroke: 'var(--chart-point-ring)' }}>
+                              <title>{`${pt.fullDate}: ${pt.issued} printed, ${pt.completed} served`}</title>
+                            </circle>
+                            <circle cx={pt.x} cy={pt.yCompleted} r="3" strokeWidth="1.5" style={{ fill: 'var(--chart-completed)', stroke: 'var(--chart-point-ring)' }}>
+                              <title>{`${pt.fullDate}: ${pt.completed} served`}</title>
+                            </circle>
+                            {showLabel && (
+                              <text
+                                x={pt.x}
+                                y={trendChart.height - 10}
+                                textAnchor="middle"
+                                fontSize="10"
+                                style={{ fill: 'var(--chart-label)' }}
+                              >
+                                {pt.label}
+                              </text>
+                            )}
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
+
+          <div className="bento-col">
+            <section className="panel">
+              <div className="panel-heading">
+                <div>
+                  <h2>Operational Statistics</h2>
+                  <p>Connectivity and {trendDays}-day service summary for {selectedBranch.name}</p>
+                </div>
+              </div>
+
+              <div className="settings-list">
+                <div className="setting-row">
+                  <div>
+                    <strong>Administrative Status</strong>
+                    <span>Branch registry state</span>
+                  </div>
+                  <Badge
+                    variant={
+                      selectedBranch.status === 'active'
+                        ? 'blue'
+                        : selectedBranch.status === 'maintenance'
+                        ? 'amber'
+                        : 'red'
+                    }
+                    size="sm"
+                  >
+                    {selectedBranch.status.toUpperCase()}
+                  </Badge>
+                </div>
+                <div className="setting-row">
+                  <div>
+                    <strong>Heartbeat Connectivity</strong>
+                    <span>5-second heartbeat · offline after {BRANCH_HEARTBEAT_WINDOW_LABEL} without contact</span>
+                  </div>
+                  <Badge variant={selectedBranchOnline ? 'green' : 'gray'} dot size="sm">
+                    {selectedBranchOnline ? 'ONLINE' : 'OFFLINE'}
+                  </Badge>
+                </div>
+                <div className="setting-row">
+                  <div>
+                    <strong>Tickets Printed ({trendDays}d)</strong>
+                    <span>{branchSummary?.total_called ?? 0} called · {branchSummary?.total_completed ?? 0} served</span>
+                  </div>
+                  <span className="setting-val">{branchSummary?.total_issued ?? 0}</span>
+                </div>
+                <div className="setting-row">
+                  <div>
+                    <strong>Completion Rate ({trendDays}d)</strong>
+                    <span>Share of printed tickets served</span>
+                  </div>
+                  <span className="setting-val">{branchSummary?.completion_rate ?? 0}%</span>
+                </div>
+                <div className="setting-row">
+                  <div>
+                    <strong>Within 15-Min Wait Target</strong>
+                    <span>{branchSummary?.sla_breach_count ?? 0} exceeded target in {trendDays}d</span>
+                  </div>
+                  <span className="setting-val">{branchSummary?.sla_compliance_rate ?? 100}%</span>
+                </div>
+                <div className="setting-row">
+                  <div>
+                    <strong>Average Service Duration</strong>
+                    <span>Mean counter handling time ({trendDays}d)</span>
+                  </div>
+                  <span className="setting-val">{formatDuration(branchSummary?.avg_service_seconds)}</span>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        {/* Counter Performance & Recent Activity (Scoped Strictly to This Branch) */}
+        <div className="content-grid">
           <section className="panel">
             <div className="panel-heading">
               <div>
-                <h2>Branch Connectivity &amp; Telemetry</h2>
-                <p>Real-time heartbeat and synchronization state across branches</p>
+                <h2>Counter Performance</h2>
+                <p>
+                  {isLiveView
+                    ? `Live status and today's served output at ${selectedBranch.name}`
+                    : `Served output at ${selectedBranch.name} on ${karachiDateLabel}`}
+                </p>
               </div>
-              <button className="small-link" onClick={() => onNavigate('branches')}>
-                Manage Branches <ArrowUpRight size={14} />
-              </button>
+              {isLiveView ? (
+                <Badge variant={onlineCountersCount > 0 ? 'green' : 'gray'} size="sm">
+                  {onlineCountersCount} / {totalCountersCount} ONLINE
+                </Badge>
+              ) : (
+                <Badge variant="gray" size="sm">
+                  {countersUsedOnDay} USED
+                </Badge>
+              )}
             </div>
 
             {loading ? (
-              <div style={{ padding: 20, textAlign: 'center', color: '#7a8fa9', fontSize: 11 }}>
-                Loading branch telemetry…
-              </div>
-            ) : branchCards.length === 0 ? (
+              <TableSkeleton rows={4} cols={5} />
+            ) : branchCounterRows.length === 0 ? (
               <EmptyState
-                icon={<Building2 size={24} />}
-                title="No branches registered"
-                text="Register physical branch locations to initiate device synchronization."
+                icon={<Monitor size={22} />}
+                title="No counters reported"
+                text="Service counters will appear here once this branch synchronizes counter telemetry."
+                compact
               />
             ) : (
-              <div className="branch-list">
-                {branchCards.map((b) => (
-                  <div
-                    className="branch-row"
-                    key={b.branch_id}
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => (onSelectBranch ? onSelectBranch(b.branch_id) : onNavigate('branches'))}
-                    title="Click to view detailed branch operations"
-                  >
-                    <div className="branch-symbol">
-                      <Radio size={16} color={b.is_connected ? '#53d6a0' : '#e57373'} />
-                    </div>
-                    <div className="branch-info">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <strong>{b.branch_name}</strong>
-                        <span style={{ fontSize: 9, color: '#7f93ad', fontFamily: 'var(--mono)' }}>
-                          ({b.branch_code})
-                        </span>
-                      </div>
-                      <span>
-                        Sync:{' '}
-                        {b.last_ingested_at
-                          ? new Date(b.last_ingested_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                          : 'Awaiting'}{' '}
-                        <i>·</i> {b.active_tickets} active tickets <i>·</i> {b.active_counters} counters
-                      </span>
-                    </div>
-                    <Badge variant={b.is_connected ? 'green' : 'red'}>
-                      {b.is_connected ? 'CONNECTED' : 'OFFLINE'}
-                    </Badge>
-                  </div>
-                ))}
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Counter</th>
+                      <th>Status</th>
+                      <th>Current Ticket</th>
+                      <th>Served ({isLiveView ? 'Today' : karachiDateLabel})</th>
+                      <th className="col-right">Last Seen</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {branchCounterRows.map((c) => (
+                      <tr key={c.counterId}>
+                        <td>
+                          <strong>{c.counterName}</strong>
+                          <span className="sub-id">
+                            #{c.counterNumber}{c.operatorUsername ? ` · ${c.operatorUsername}` : ''}
+                          </span>
+                        </td>
+                        <td>
+                          {isLiveView ? (
+                            <Badge
+                              variant={
+                                c.isOnline
+                                  ? c.status === 'serving'
+                                    ? 'blue'
+                                    : 'green'
+                                  : 'gray'
+                              }
+                              dot
+                              size="sm"
+                            >
+                              {c.isOnline ? c.status.toUpperCase() : 'OFFLINE'}
+                            </Badge>
+                          ) : (
+                            <span className="text-muted">—</span>
+                          )}
+                        </td>
+                        <td>
+                          {!isLiveView ? (
+                            <span className="text-muted">—</span>
+                          ) : c.currentTicketNumber ? (
+                            <span className="code-pill active-ticket-pill">{c.currentTicketNumber}</span>
+                          ) : (
+                            <span className="text-muted">Idle</span>
+                          )}
+                        </td>
+                        <td>
+                          <strong>{c.ticketsServed}</strong>
+                          <span className="sub-id">{formatDuration(c.avgServiceSeconds)} avg</span>
+                        </td>
+                        <td className="col-right">
+                          <span className="audit-time">{formatSyncTimestamp(c.lastSeenAt || null)}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
-
-            <div className="panel-footnote">
-              <Radio size={14} />
-              Hardware telemetry updates continuously via edge gateway ingestion.
-            </div>
           </section>
 
-          {/* Department Performance Overview */}
           <section className="panel">
             <div className="panel-heading">
               <div>
-                <h2>Department Queue Performance</h2>
-                <p>Waiting, serving, and completion throughput by category</p>
+                <h2>Recent Branch Activity</h2>
+                <p>
+                  {isLiveView
+                    ? `Today's latest ticket and counter updates at ${selectedBranch.name}`
+                    : `Ticket and counter updates at ${selectedBranch.name} on ${karachiDateLabel}`}
+                </p>
               </div>
-              <button className="small-link" onClick={() => onNavigate('branches')}>
-                Branch Operations <ArrowUpRight size={14} />
+              <button type="button" className="small-link" onClick={() => onNavigate('audit')}>
+                System Logs <ArrowUpRight size={13} />
               </button>
             </div>
 
             {loading ? (
-              <div style={{ padding: 20, textAlign: 'center', color: '#7a8fa9', fontSize: 11 }}>
-                Loading queue categories…
-              </div>
-            ) : departments.length === 0 ? (
-              <EmptyState
-                icon={<Layers size={24} />}
-                title="No department streams"
-                text="Department categories populate dynamically once branch tickets stream."
-              />
-            ) : (
-              <div style={{ padding: '8px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {departments.slice(0, 4).map((d) => (
-                  <div
-                    key={`${d.branch_id}-${d.department_id}`}
-                    style={{
-                      background: 'var(--bg-subtle)',
-                      border: '1px solid var(--border-light)',
-                      borderRadius: 8,
-                      padding: '12px 16px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                    }}
-                  >
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <strong style={{ fontSize: 13, color: 'var(--navy-900)' }}>{d.department_name}</strong>
-                        <span style={{ fontSize: 10, color: 'var(--accent-primary)', fontFamily: 'var(--mono)', fontWeight: 600 }}>
-                          [{d.department_prefix}]
-                        </span>
-                      </div>
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Branch: {d.branch_name}</span>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                      <div style={{ textAlign: 'right' }}>
-                        <strong style={{ fontSize: 14, color: 'var(--amber-text)', display: 'block' }}>
-                          {d.waiting_tickets}
-                        </strong>
-                        <span style={{ fontSize: 9, color: 'var(--text-muted)', textTransform: 'uppercase', fontFamily: 'var(--mono)', fontWeight: 600 }}>
-                          WAITING
-                        </span>
-                      </div>
-                      <div style={{ textAlign: 'right' }}>
-                        <strong style={{ fontSize: 14, color: 'var(--green-text)', display: 'block' }}>
-                          {d.completed_tickets}
-                        </strong>
-                        <span style={{ fontSize: 9, color: 'var(--text-muted)', textTransform: 'uppercase', fontFamily: 'var(--mono)', fontWeight: 600 }}>
-                          COMPLETED
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="panel-footnote">
-              <Layers size={14} />
-              Reflects actual categorized tickets synchronized from physical branch kiosks.
-            </div>
-          </section>
-        </div>
-
-        {/* Right Column: Live Operational Feed & Security Synchronization */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          {/* Recent Operational Events Stream */}
-          <section className="panel">
-            <div className="panel-heading">
-              <div>
-                <h2>Recent Branch Operations Feed</h2>
-                <p>Live stream of verified ticket transitions and counter events</p>
-              </div>
-              <button className="small-link" onClick={() => onNavigate('branches')}>
-                Branch Directory <ArrowUpRight size={14} />
-              </button>
-            </div>
-
-            {loading ? (
-              <div style={{ padding: 20, textAlign: 'center', color: '#7a8fa9', fontSize: 11 }}>
-                Loading event stream…
-              </div>
+              <TableSkeleton rows={4} cols={2} />
             ) : recentEvents.length === 0 ? (
               <EmptyState
-                icon={<Activity size={24} />}
-                title="Awaiting branch events"
-                text="When tickets are created, called, served, or completed at branches, verified events stream here."
+                icon={<Activity size={22} />}
+                title={isLiveView ? 'No branch activity today' : 'No branch activity on this date'}
+                text={
+                  isLiveView
+                    ? 'Ticket and counter events for this branch will appear here as activity is recorded today.'
+                    : `No ticket or counter events were recorded for this branch on ${karachiDateLabel}.`
+                }
+                compact
               />
             ) : (
               <div className="activity-list">
-                {recentEvents.slice(0, 6).map((evt) => (
+                {recentEvents.slice(0, 7).map((evt) => (
                   <div className="activity-row" key={evt.event_id}>
                     <div className="activity-indicator">
                       <Activity size={14} />
                     </div>
                     <div className="activity-main">
-                      <strong style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
-                        {evt.event_type}
-                      </strong>
-                      <span>
-                        Ticket: {String(evt.payload?.ticket_number || evt.payload?.counter_name || 'Operational')} ·{' '}
-                        Actor: {evt.actor?.username || evt.actor?.type || 'branch_device'}
-                      </span>
+                      <strong>{formatEventTitle(evt.event_type)}</strong>
+                      <span>{formatEventDetail(evt)}</span>
                     </div>
-                    <time>
-                      {new Date(evt.occurred_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    </time>
+                    <span className="audit-time">{formatSyncTimestamp(evt.occurred_at)}</span>
                   </div>
                 ))}
               </div>
             )}
-
-            <div className="panel-footnote">
-              <ShieldCheck size={14} />
-              Events are verified for sequence monotonicity, idempotency, and zero PII.
-            </div>
-          </section>
-
-          {/* Synchronization Health & Audit Security */}
-          <section className="panel">
-            <div className="panel-heading">
-              <div>
-                <h2>Edge Gateway Ingestion Health</h2>
-                <p>Cryptographic assurance and architectural compliance</p>
-              </div>
-              <Badge variant="blue">EDGE ACTIVE</Badge>
-            </div>
-
-            <div style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: 12,
-                  borderBottom: '1px solid var(--border-light)',
-                  paddingBottom: 10,
-                }}
-              >
-                <span style={{ color: 'var(--text-muted)' }}>Gateway Endpoint:</span>
-                <span style={{ color: 'var(--accent-primary)', fontFamily: 'var(--mono)', fontWeight: 600 }}>/functions/v1/branch-sync-ingest</span>
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: 12,
-                  borderBottom: '1px solid var(--border-light)',
-                  paddingBottom: 10,
-                }}
-              >
-                <span style={{ color: 'var(--text-muted)' }}>Authentication Protocol:</span>
-                <span style={{ color: 'var(--green-text)', fontWeight: 600 }}>Windows DPAPI Token Store</span>
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: 12,
-                  borderBottom: '1px solid var(--border-light)',
-                  paddingBottom: 10,
-                }}
-              >
-                <span style={{ color: 'var(--text-muted)' }}>PII Quarantine:</span>
-                <span style={{ color: 'var(--green-text)', fontWeight: 600 }}>100% Enforced (0 Violations)</span>
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: 12,
-                }}
-              >
-                <span style={{ color: 'var(--text-muted)' }}>Outbox Idempotency:</span>
-                <span style={{ color: 'var(--green-text)', fontWeight: 600 }}>Guaranteed Once-Logical Delivery</span>
-              </div>
-            </div>
-
-            <div className="panel-footnote">
-              <Cpu size={14} />
-              IBCC Regional Office Lahore connected and synchronized via immutable domain journal.
-            </div>
           </section>
         </div>
       </div>
+    );
+  }
+
+  // =========================================================================
+  // LEVEL 1: ALL BRANCHES DASHBOARD (DEFAULT VIEW)
+  // =========================================================================
+  return (
+    <div className="module-container">
+      <PageHeader
+        icon={<LayoutDashboard size={20} />}
+        title="Operations Dashboard"
+        subtitle={`Registered IBCC branches, connectivity, and daily performance · ${karachiDateLabel} (PKT)`}
+        actions={
+          <>
+            {headerBranchSelector}
+            <button
+              type="button"
+              className="icon-button"
+              title="Refresh dashboard"
+              onClick={() => void requestRefresh(false)}
+              disabled={refreshing}
+              aria-label="Refresh dashboard"
+            >
+              <RefreshCw size={15} className={refreshing ? 'spin' : ''} />
+            </button>
+            {canAddBranch && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={onOpenAddBranch}>
+                <Plus size={14} /> Register Branch
+              </button>
+            )}
+          </>
+        }
+      />
+
+      {dashboardError && (
+        <div className="notice-banner notice-error" role="alert">
+          <AlertCircle size={16} />
+          <span className="notice-error-body">{dashboardError}</span>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void fetchDashboardData()}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* Five Essential All-Branches KPI Cards */}
+      <div className="metric-grid-5">
+        <StatCard
+          label="Total Registered Branches"
+          value={String(registeredCount)}
+          detail={`Registry: ${activeRegistrySummary}`}
+          icon={<Building2 size={18} />}
+          tone="blue"
+          accent="blue"
+        />
+        <StatCard
+          label="Online Branches"
+          value={metrics ? String(onlineBranchesCount) : '—'}
+          detail={
+            metrics
+              ? `Heartbeat within ${BRANCH_HEARTBEAT_WINDOW_LABEL}`
+              : 'Checking branch heartbeat…'
+          }
+          icon={<Wifi size={18} />}
+          tone="green"
+          accent={onlineBranchesCount > 0 ? 'green' : 'none'}
+        />
+        <StatCard
+          label="Offline Branches"
+          value={metrics ? String(offlineBranchesCount) : '—'}
+          detail={
+            metrics
+              ? `No heartbeat in last ${BRANCH_HEARTBEAT_WINDOW_LABEL}`
+              : 'Checking branch heartbeat…'
+          }
+          icon={<WifiOff size={18} />}
+          tone={offlineBranchesCount > 0 ? 'amber' : 'slate'}
+          accent={offlineBranchesCount > 0 ? 'amber' : 'none'}
+        />
+        <StatCard
+          label="Online Counters"
+          value={metrics ? String(onlineCountersCount) : '—'}
+          detail={
+            metrics
+              ? `of ${totalCountersCount} total · ${metrics.serving_tickets} serving`
+              : 'Checking counter status…'
+          }
+          icon={<Monitor size={18} />}
+          tone="teal"
+          accent={onlineCountersCount > 0 ? 'green' : 'none'}
+        />
+        <StatCard
+          label="Today's Ticket Volume"
+          value={metrics ? String(metrics.issued_today) : '—'}
+          detail={
+            metrics
+              ? `${metrics.completed_today} served · ${metrics.skipped_today} skipped`
+              : `${karachiDateLabel} (PKT)`
+          }
+          icon={<Ticket size={18} />}
+          tone="blue"
+        />
+      </div>
+
+      {/* Branch Performance Comparison Table (Dynamically Ranked Highest to Lowest Activity) */}
+      <section className="panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Branch Performance Comparison</h2>
+            <p>
+              Ranked highest to lowest by today’s ticket activity ({karachiDateLabel}, Asia/Karachi) · Heartbeat connectivity is independent of counters
+            </p>
+          </div>
+          <div className="dashboard-panel-meta">
+            <div className={`realtime-indicator ${realtimeActive ? 'live' : 'connecting'}`}>
+              <span
+                className="status-dot"
+                style={{
+                  width: 6,
+                  height: 6,
+                  background: realtimeActive ? 'var(--green-dot)' : 'var(--amber-dot)',
+                }}
+              />
+              <span>{realtimeActive ? 'LIVE' : 'UPDATING'}</span>
+            </div>
+            <button type="button" className="small-link" onClick={() => onNavigate('branches')}>
+              Manage Branches <ArrowUpRight size={13} />
+            </button>
+          </div>
+        </div>
+
+        {loading ? (
+          <TableSkeleton rows={4} cols={7} />
+        ) : rankedBranches.length === 0 ? (
+          <EmptyState
+            icon={<Building2 size={24} />}
+            title="No branches registered"
+            text="Register an IBCC branch to monitor connectivity, service counters, and daily ticket performance."
+            action={
+              canAddBranch ? (
+                <button type="button" className="btn btn-primary btn-sm" onClick={onOpenAddBranch}>
+                  <Plus size={14} /> Register Branch
+                </button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <div className="table-wrap">
+            <table className="dashboard-comparison-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 56 }}>Rank</th>
+                  <th>Branch</th>
+                  <th>Connectivity</th>
+                  <th>Admin Status</th>
+                  <th>Today’s Volume</th>
+                  <th>Served / Skipped</th>
+                  <th className="col-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rankedBranches.map((row, idx) => {
+                  const rank = idx + 1;
+                  const isTopActive = rank === 1 && row.todayVolume > 0;
+                  return (
+                    <tr
+                      key={row.branch.id}
+                      className="clickable-row"
+                      onClick={() => onChangeSelectedBranch(row.branch.id)}
+                    >
+                      <td>
+                        <span className={`rank-badge ${isTopActive ? 'top' : ''}`}>
+                          #{rank}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="table-branch">
+                          <div className={`branch-symbol ${row.isOnline ? 'online' : ''}`}>
+                            <Building2 size={15} />
+                          </div>
+                          <div>
+                            <strong>{row.branch.name}</strong>
+                            <span className="sub-id">
+                              <span className="mono">{row.branch.code}</span> · {row.activeCounters}/{row.totalCounters} counters
+                            </span>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <div className="dashboard-connectivity-cell">
+                          <Badge variant={row.isOnline ? 'green' : 'gray'} dot size="sm">
+                            {row.isOnline ? 'ONLINE' : 'OFFLINE'}
+                          </Badge>
+                          <span className="sub-id">{formatSyncTimestamp(row.lastContact)}</span>
+                        </div>
+                      </td>
+                      <td>
+                        <Badge
+                          variant={
+                            row.branch.status === 'active'
+                              ? 'blue'
+                              : row.branch.status === 'maintenance'
+                              ? 'amber'
+                              : 'red'
+                          }
+                          size="sm"
+                        >
+                          {row.branch.status.toUpperCase()}
+                        </Badge>
+                      </td>
+                      <td>
+                        <strong className="dashboard-volume-value">{row.todayVolume}</strong>
+                        <span className="sub-id">
+                          {row.waitingTickets > 0 || row.servingTickets > 0
+                            ? `${row.waitingTickets} waiting · ${row.servingTickets} serving`
+                            : 'today (PKT)'}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="dashboard-served-skipped">
+                          <span className="served-count-pill">{row.servedToday} served</span>
+                          <span className="skipped-count-text">{row.skippedToday} skipped</span>
+                        </div>
+                      </td>
+                      <td className="col-right">
+                        <div className="table-actions">
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onChangeSelectedBranch(row.branch.id);
+                            }}
+                          >
+                            Analytics
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenBranchInNewTab(row.branch.id, 'dashboard');
+                            }}
+                            title={`Open ${row.branch.name} in a new browser tab`}
+                          >
+                            <ExternalLink size={12} /> Open in New Tab
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

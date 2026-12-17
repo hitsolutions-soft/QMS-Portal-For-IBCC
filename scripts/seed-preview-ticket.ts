@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { writeFileSync, unlinkSync } from 'node:fs';
+import { assertRemoteTestingAllowed } from './lib/remoteTestGuard.ts';
+
+assertRemoteTestingAllowed('seed-preview-ticket', { writes: true });
 
 const token = 'TEST-LIVE-VERIFY-TOKEN';
 const hash = crypto.createHash('sha256').update(token).digest('hex');

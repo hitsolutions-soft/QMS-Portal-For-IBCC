@@ -23,6 +23,7 @@ import {
   loadCounterMonitoring,
 } from '../lib/data';
 import { supabase } from '../lib/supabase';
+import { getKarachiDateString } from '../lib/operationalDate';
 import { StatCard } from '../components/common/StatCard';
 import { Badge } from '../components/common/Badge';
 import { EmptyState } from '../components/common/EmptyState';
@@ -39,9 +40,7 @@ type LiveTab = 'branches' | 'departments' | 'counters';
 export function LiveOperations({ access, hasGlobalAccess: _hasGlobalAccess }: LiveOperationsProps) {
   const [activeTab, setActiveTab] = useState<LiveTab>('branches');
   const [selectedBranchId, setSelectedBranchId] = useState<string>('all');
-  const [selectedDate, setSelectedDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
-  );
+  const [selectedDate, setSelectedDate] = useState<string>(() => getKarachiDateString());
 
   const [branches, setBranches] = useState<BranchMonitoringCard[]>([]);
   const [departments, setDepartments] = useState<DepartmentMonitoring[]>([]);
@@ -91,23 +90,55 @@ export function LiveOperations({ access, hasGlobalAccess: _hasGlobalAccess }: Li
 
     if (!supabase) return;
 
+    // Coalesce realtime bursts (sync batches, 5-second heartbeats) into a single,
+    // non-overlapping refresh. Heartbeat telemetry only refreshes branch cards.
+    let dataTimer: ReturnType<typeof setTimeout> | undefined;
+    let cardsTimer: ReturnType<typeof setTimeout> | undefined;
+    let dataInFlight = false;
+    let dataRerun = false;
+    const runData = async () => {
+      if (dataInFlight) {
+        dataRerun = true;
+        return;
+      }
+      dataInFlight = true;
+      try {
+        await loadData(true);
+      } finally {
+        dataInFlight = false;
+        if (dataRerun && isMountedRef.current) {
+          dataRerun = false;
+          void runData();
+        }
+      }
+    };
+    const scheduleData = () => {
+      if (dataTimer) return;
+      dataTimer = setTimeout(() => {
+        dataTimer = undefined;
+        void runData();
+      }, 750);
+    };
+    const scheduleCards = () => {
+      if (cardsTimer) return;
+      cardsTimer = setTimeout(async () => {
+        cardsTimer = undefined;
+        try {
+          const cards = await loadBranchMonitoringCards();
+          if (isMountedRef.current) setBranches(cards);
+        } catch (err) {
+          console.warn('Branch connectivity refresh failed:', err);
+        }
+      }, 750);
+    };
+
     const channel = supabase
       .channel('live-operations-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_current_counters' }, () => {
-        void loadData(true);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_current_tickets' }, () => {
-        void loadData(true);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_departments' }, () => {
-        void loadData(true);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_installation_telemetry' }, () => {
-        void loadData(true);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_daily_summaries' }, () => {
-        void loadData(true);
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_current_counters' }, scheduleData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_current_tickets' }, scheduleData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_departments' }, scheduleData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_installation_telemetry' }, scheduleCards)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_daily_summaries' }, scheduleData)
       .subscribe((status) => {
         if (isMountedRef.current) {
           setRealtimeActive(status === 'SUBSCRIBED');
@@ -115,11 +146,13 @@ export function LiveOperations({ access, hasGlobalAccess: _hasGlobalAccess }: Li
       });
 
     const interval = setInterval(() => {
-      void loadData(true);
-    }, 20000);
+      void runData();
+    }, 15000);
 
     return () => {
       isMountedRef.current = false;
+      if (dataTimer) clearTimeout(dataTimer);
+      if (cardsTimer) clearTimeout(cardsTimer);
       clearInterval(interval);
       if (supabase) void supabase.removeChannel(channel);
     };
@@ -312,28 +345,46 @@ export function LiveOperations({ access, hasGlobalAccess: _hasGlobalAccess }: Li
                     <div className="telemetry-item">
                       <span>Server Node:</span>
                       <strong style={{ color: '#ceddf0', fontFamily: 'var(--mono)' }}>
-                        {b.installation_display_name || b.installation_code || 'lahore-main-server'}
+                        {b.installation_display_name || b.installation_code || 'No installation linked'}
                       </strong>
                     </div>
                     <div className="telemetry-item">
                       <span>Last Heartbeat:</span>
                       <strong style={{ color: '#d0deef', fontFamily: 'var(--mono)' }}>
                         {b.last_heartbeat_at
-                          ? new Date(b.last_heartbeat_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                          ? new Date(b.last_heartbeat_at).toLocaleString([], {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })
                           : 'Awaiting sync'}
                       </strong>
                     </div>
                     <div className="telemetry-item">
                       <span>Last Ingested Sync:</span>
-                      <strong style={{ color: '#53d6a0', fontFamily: 'var(--mono)' }}>
+                      <strong style={{ color: b.is_connected ? '#53d6a0' : '#d0deef', fontFamily: 'var(--mono)' }}>
                         {b.last_ingested_at
-                          ? new Date(b.last_ingested_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                          ? new Date(b.last_ingested_at).toLocaleString([], {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })
                           : 'Awaiting sync'}
                       </strong>
                     </div>
                     <div className="telemetry-item">
-                      <span>Sync Backlog / Blocked:</span>
-                      <span style={{ color: '#53d6a0', fontWeight: 600 }}>0 Pending · 0 Blocked (Healthy)</span>
+                      <span>Sync Status:</span>
+                      <span style={{ color: b.is_connected ? '#53d6a0' : '#e57373', fontWeight: 600 }}>
+                        {b.is_connected
+                          ? 'Connected (Heartbeat fresh)'
+                          : b.last_heartbeat_at
+                          ? 'Disconnected (Stale heartbeat)'
+                          : 'Awaiting initial heartbeat'}
+                      </span>
                     </div>
                     <div className="telemetry-item">
                       <span>Hardware Counters:</span>

@@ -63,9 +63,11 @@ export interface PortalAccess {
 export type PageId =
   | 'dashboard'
   | 'branches'
+  | 'reports'
+  | 'analytics'
   | 'users'
-  | 'audit'
-  | 'settings';
+  | 'settings'
+  | 'audit';
 
 export interface BranchActivationCode {
   id: string;
@@ -87,6 +89,7 @@ export interface ExecutiveMetrics {
   waiting_tickets: number;
   serving_tickets: number;
   held_tickets: number;
+  stale_unresolved_tickets?: number;
   active_counters: number;
   offline_counters: number;
   completed_today: number;
@@ -212,6 +215,8 @@ export interface BranchInstallation {
   last_heartbeat_at: string | null;
   last_ingested_at: string | null;
   last_ip_address: string | null;
+  suspended_at?: string | null;
+  suspension_reason?: string | null;
   revoked_at?: string | null;
   revocation_reason?: string | null;
 }
@@ -406,14 +411,18 @@ export interface FeedbackRecord {
   branch_code: string;
   department_id?: string;
   department_name: string;
-  ticket_number: string;
-  rating: number;
+  ticket_number: string | null;
+  rating: number | null;
   categories: string[];
   category?: string;
   comments: string | null;
   comment?: string | null;
   channel: string;
   client_platform?: string;
+  questionnaire_code?: string | null;
+  language?: string | null;
+  overall_score?: number | null;
+  is_complaint?: boolean;
   submitted_at: string;
   ingested_at?: string;
   total_records?: number;
@@ -428,11 +437,12 @@ export interface PublicQueueTrackingData {
   city?: string | null;
   department_name: string | null;
   department_code?: string | null;
-  status: 'waiting' | 'serving' | 'completed' | 'skipped' | 'held' | 'cancelled' | string | null;
+  status: 'waiting' | 'called' | 'serving' | 'completed' | 'skipped' | 'held' | 'cancelled' | string | null;
   counter_number?: number | null;
   counter_name?: string | null;
   current_serving_ticket?: string | null;
   currently_serving_ticket?: string | null;
+  upcoming_tickets?: string[];
   queue_position: number | null;
   waiting_ahead?: number | null;
   waiting_count?: number | null;

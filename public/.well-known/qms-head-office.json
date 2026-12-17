@@ -1,0 +1,13 @@
+{
+  "version": "1.0.0",
+  "portal_name": "QMS Head Office Portal",
+  "project_ref": "cqihgaxxpyrhuxbdldhw",
+  "gateway_url": "https://cqihgaxxpyrhuxbdldhw.supabase.co",
+  "activate_endpoint": "https://cqihgaxxpyrhuxbdldhw.supabase.co/functions/v1/branch-activate",
+  "ingest_endpoint": "https://cqihgaxxpyrhuxbdldhw.supabase.co/functions/v1/branch-sync-ingest",
+  "watermarks_endpoint": "https://cqihgaxxpyrhuxbdldhw.supabase.co/functions/v1/branch-sync-watermarks",
+  "feedback_sync_endpoint": "https://cqihgaxxpyrhuxbdldhw.supabase.co/functions/v1/branch-feedback-sync",
+  "revoke_endpoint": "https://cqihgaxxpyrhuxbdldhw.supabase.co/functions/v1/branch-revoke",
+  "rotate_endpoint": "https://cqihgaxxpyrhuxbdldhw.supabase.co/functions/v1/branch-rotate-key",
+  "public_tracking_base_url": "https://qms-office-portal.vercel.app"
+}

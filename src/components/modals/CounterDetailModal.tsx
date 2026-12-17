@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Monitor, Activity, X } from 'lucide-react';
+import { Activity } from 'lucide-react';
 import type { CounterMonitoring, CounterHistoryEvent } from '../../lib/types';
 import { loadCounterHistory } from '../../lib/data';
+import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
+import { Skeleton } from '../common/LoadingSkeleton';
 
 interface CounterDetailModalProps {
   counter: CounterMonitoring;
@@ -29,151 +31,143 @@ export function CounterDetailModal({ counter, onClose }: CounterDetailModalProps
     return () => { active = false; };
   }, [counter.counter_id]);
 
-  const offlineMins = Math.floor(counter.offline_duration_seconds / 60);
+  const offlineLabel = (() => {
+    if (counter.is_online) return 'Active';
+    let secs: number | null =
+      typeof counter.offline_duration_seconds === 'number' && Number.isFinite(counter.offline_duration_seconds)
+        ? counter.offline_duration_seconds
+        : null;
+    if (secs === null && counter.last_seen_at) {
+      const ts = new Date(counter.last_seen_at).getTime();
+      if (Number.isFinite(ts)) {
+        secs = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+      }
+    }
+    if (secs === null) return 'Offline';
+    const mins = Math.floor(secs / 60);
+    if (mins < 60) return `${mins}m ago`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return `${hours}h ago`;
+    return `${Math.floor(hours / 24)}d ago`;
+  })();
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-container" style={{ maxWidth: 720 }} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div className="branch-symbol">
-              <Monitor size={18} />
-            </div>
-            <div>
-              <h3>
-                {counter.counter_name} (#{counter.counter_number})
-              </h3>
-              <p className="modal-subtitle">
-                Branch: {counter.branch_name} · Dept: {counter.department_name} ({counter.department_prefix})
-              </p>
-            </div>
+    <Modal
+      isOpen={true}
+      onClose={onClose}
+      title={`${counter.counter_name} (#${counter.counter_number})`}
+      subtitle={`Branch: ${counter.branch_name} · Dept: ${counter.department_name} (${counter.department_prefix})`}
+      maxWidth="720px"
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+        {/* Status & Key Parameters */}
+        <div className="card-kpi-row">
+          <div className="card-kpi-item">
+            <strong>
+              <Badge
+                variant={
+                  counter.status === 'serving'
+                    ? 'blue'
+                    : counter.status === 'online'
+                    ? 'green'
+                    : counter.status === 'paused'
+                    ? 'amber'
+                    : 'gray'
+                }
+              >
+                {counter.status.toUpperCase()}
+              </Badge>
+            </strong>
+            <span>Current Status</span>
           </div>
-          <button className="icon-button" onClick={onClose}>
-            <X size={18} />
-          </button>
+          <div className="card-kpi-item">
+            <strong style={{ fontSize: 16, color: 'var(--accent-primary)' }}>
+              {counter.current_ticket_number || 'None'}
+            </strong>
+            <span>Current Ticket</span>
+          </div>
+          <div className="card-kpi-item">
+            <strong style={{ fontSize: 14 }}>
+              {counter.operator_username || 'Unassigned'}
+            </strong>
+            <span>Operator</span>
+          </div>
+          <div className="card-kpi-item">
+            <strong style={{ fontSize: 14, color: counter.is_online ? 'var(--green-text)' : 'var(--red-text)' }}>
+              {offlineLabel}
+            </strong>
+            <span>Last Heartbeat</span>
+          </div>
         </div>
 
-        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          {/* Status & Key Parameters */}
-          <div className="card-kpi-row" style={{ padding: '14px 16px' }}>
-            <div className="card-kpi-item">
-              <strong style={{ fontSize: 16 }}>
-                <Badge
-                  variant={
-                    counter.status === 'serving'
-                      ? 'blue'
-                      : counter.status === 'online'
-                      ? 'green'
-                      : counter.status === 'paused'
-                      ? 'amber'
-                      : 'gray'
-                  }
-                >
-                  {counter.status.toUpperCase()}
-                </Badge>
-              </strong>
-              <span>Current Status</span>
-            </div>
-            <div className="card-kpi-item">
-              <strong style={{ fontSize: 16, color: '#82b9fa' }}>
-                {counter.current_ticket_number || 'None'}
-              </strong>
-              <span>Current Ticket</span>
-            </div>
-            <div className="card-kpi-item">
-              <strong style={{ fontSize: 14, color: '#ceddf0' }}>
-                {counter.operator_username || 'Unassigned'}
-              </strong>
-              <span>Operator</span>
-            </div>
-            <div className="card-kpi-item">
-              <strong style={{ fontSize: 14, color: counter.is_online ? '#53d6a0' : '#e57373' }}>
-                {counter.is_online ? 'Active' : `${offlineMins}m ago`}
-              </strong>
-              <span>Last Heartbeat</span>
-            </div>
+        {/* Telemetry Summary */}
+        <div className="modal-kv-panel">
+          <div className="modal-kv-row">
+            <span className="text-muted">Last Activity Timestamp</span>
+            <strong className="mono" style={{ color: 'var(--navy-900)' }}>
+              {new Date(counter.last_seen_at).toLocaleString('en-PK', { timeZone: 'Asia/Karachi' })}
+            </strong>
           </div>
-
-          {/* Telemetry Summary */}
-          <div
-            style={{
-              background: '#0c1527',
-              border: '1px solid var(--line)',
-              borderRadius: 8,
-              padding: '12px 16px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-              fontSize: 11,
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#7f93ad' }}>Last Activity Timestamp:</span>
-              <strong style={{ color: '#d0deef', fontFamily: 'var(--mono)' }}>
-                {new Date(counter.last_seen_at).toLocaleString('en-PK', { timeZone: 'Asia/Karachi' })}
-              </strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#7f93ad' }}>Hardware Connectivity:</span>
-              <span style={{ color: counter.is_online ? '#53d6a0' : '#e0ad65', fontWeight: 600 }}>
-                {counter.is_online ? 'Connected (Heartbeat fresh)' : 'Inactive / Awaiting operator check-in'}
-              </span>
-            </div>
+          <div className="modal-kv-row">
+            <span className="text-muted">Hardware Connectivity</span>
+            <span style={{ color: counter.is_online ? 'var(--green-text)' : 'var(--amber-text)', fontWeight: 600 }}>
+              {counter.is_online ? 'Connected (Heartbeat fresh)' : 'Inactive / Awaiting operator check-in'}
+            </span>
           </div>
+        </div>
 
-          {/* Transition History Trail */}
-          <div className="detail-section">
-            <h4>
-              <Activity size={15} /> Status Transitions & Operational Events
-            </h4>
-            {loading ? (
-              <div style={{ padding: 14, color: '#7a8fa9', fontSize: 11 }}>Loading event stream…</div>
-            ) : history.length === 0 ? (
-              <div className="empty-mini-state">No historical status transitions recorded for this counter.</div>
-            ) : (
-              <div className="timeline-feed">
-                {history.map((evt) => (
-                  <div key={evt.event_id} className="timeline-node">
-                    <span className="timeline-marker" />
-                    <div className="timeline-header">
-                      <strong>{evt.event_type.replace('counter.', '')}</strong>
-                      <time>
-                        {new Date(evt.occurred_at).toLocaleTimeString('en-PK', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          second: '2-digit',
-                          timeZone: 'Asia/Karachi',
-                        })}
-                      </time>
-                    </div>
-                    <div className="timeline-detail">
-                      <div>
-                        Operator: <span style={{ color: '#ecf3fe' }}>{evt.actor?.username || 'System'}</span>
-                      </div>
-                      {typeof evt.payload?.status === 'string' && (
-                        <div>
-                          Status transition: <span style={{ color: '#82b9fa' }}>{String(evt.payload.status)}</span>
-                        </div>
-                      )}
-                      {Boolean(evt.payload?.current_ticket_number) && (
-                        <div>
-                          Ticket called: <span style={{ color: '#e0ad65' }}>{String(evt.payload.current_ticket_number)}</span>
-                        </div>
-                      )}
-                    </div>
+        {/* Transition History Trail */}
+        <div className="detail-section">
+          <h4>
+            <Activity size={15} /> Status Transitions &amp; Operational Events
+          </h4>
+          {loading ? (
+            <Skeleton height="64px" borderRadius="8px" />
+          ) : history.length === 0 ? (
+            <div className="empty-mini-state">No historical status transitions recorded for this counter.</div>
+          ) : (
+            <div className="timeline-feed">
+              {history.map((evt) => (
+                <div key={evt.event_id} className="timeline-node">
+                  <span className="timeline-marker" />
+                  <div className="timeline-header">
+                    <strong>{evt.event_type.replace('counter.', '')}</strong>
+                    <time>
+                      {new Date(evt.occurred_at).toLocaleTimeString('en-PK', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                        timeZone: 'Asia/Karachi',
+                      })}
+                    </time>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="modal-actions">
-          <button className="button button-secondary" onClick={onClose}>
-            Close
-          </button>
+                  <div className="timeline-detail">
+                    <div>
+                      Operator: <strong style={{ color: 'var(--navy-900)' }}>{evt.actor?.username || 'System'}</strong>
+                    </div>
+                    {typeof evt.payload?.status === 'string' && (
+                      <div>
+                        Status transition: <span style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>{String(evt.payload.status)}</span>
+                      </div>
+                    )}
+                    {Boolean(evt.payload?.current_ticket_number) && (
+                      <div>
+                        Ticket called: <span style={{ color: 'var(--amber-text)', fontWeight: 600 }}>{String(evt.payload.current_ticket_number)}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
-    </div>
+
+      <div className="modal-actions">
+        <button type="button" className="btn btn-secondary" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </Modal>
   );
 }
