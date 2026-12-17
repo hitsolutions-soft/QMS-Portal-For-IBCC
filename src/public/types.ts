@@ -25,6 +25,11 @@ export interface PublicQueueStatus {
   upcoming_tickets: string[];
   queue_position: number | null;
   waiting_ahead: number | null;
+  /** Waiting tickets after this one (same department, today). Null if not reported. */
+  waiting_behind?: number | null;
+  /** Up to 3 ticket numbers immediately before / after this one. */
+  tickets_ahead?: string[];
+  tickets_behind?: string[];
   estimated_wait_minutes: number | null;
   issued_at?: string | null;
   called_at?: string | null;
