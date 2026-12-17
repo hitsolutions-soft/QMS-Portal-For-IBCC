@@ -35,6 +35,7 @@ import { UserManagement } from './pages/UserManagement';
 import { AuditLogs } from './pages/AuditLogs';
 import { SystemSettings } from './pages/SystemSettings';
 import { PublicApp } from './public/PublicApp';
+import { PUBLIC_SERVICES_URL } from './lib/publicServicesUrl';
 import { detectLegacyPublicRouteOnAdminHost } from './public/router';
 
 const TAB_BRANCH_STORAGE_KEY = 'qms_tab_selected_branch_id';
@@ -102,7 +103,6 @@ function readInitialBranchFromTab(): string | null {
   }
 }
 
-const PUBLIC_SERVICES_URL = (import.meta.env.VITE_PUBLIC_SERVICES_URL ?? '').trim().replace(/\/+$/, '');
 
 function getLegacyPublicRoute() {
   if (typeof window === 'undefined') return { isPublic: false, targetPath: '/' };

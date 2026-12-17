@@ -2,6 +2,7 @@ const IP_PATTERN = /^[0-9a-fA-F:.\-]{3,64}$/;
 
 const DEFAULT_ALLOWED_ORIGINS = [
   'https://qms-office-portal.vercel.app',
+  'https://qms-portal-for-ibcc-public-portal.vercel.app',
   'http://127.0.0.1:5174',
   'http://localhost:5174',
   'http://127.0.0.1:5173',

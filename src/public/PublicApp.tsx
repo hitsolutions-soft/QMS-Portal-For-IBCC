@@ -10,7 +10,7 @@ import { navigatePublic, parsePublicLocation } from './router';
 import type { PublicLang, PublicRoute } from './types';
 import './public.css';
 
-const PUBLIC_SERVICES_URL = (import.meta.env.VITE_PUBLIC_SERVICES_URL ?? '').trim().replace(/\/+$/, '');
+import { PUBLIC_SERVICES_URL } from '../lib/publicServicesUrl';
 
 interface PublicAppProps {
   /** When embedded as a legacy QR fallback on the admin host, hide Home link to admin root */
