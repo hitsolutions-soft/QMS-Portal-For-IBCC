@@ -9,5 +9,5 @@
   "feedback_sync_endpoint": "https://cqihgaxxpyrhuxbdldhw.supabase.co/functions/v1/branch-feedback-sync",
   "revoke_endpoint": "https://cqihgaxxpyrhuxbdldhw.supabase.co/functions/v1/branch-revoke",
   "rotate_endpoint": "https://cqihgaxxpyrhuxbdldhw.supabase.co/functions/v1/branch-rotate-key",
-  "public_tracking_base_url": "https://qms-office-portal.vercel.app"
+  "public_tracking_base_url": "https://qms-portal-for-ibcc-public-portal.vercel.app"
 }
