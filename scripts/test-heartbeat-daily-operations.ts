@@ -175,10 +175,10 @@ async function main() {
     await check(SUITE, '1. record_branch_heartbeat is service_role-only and SECURITY DEFINER', () => {
       const acl = pg.queryJson<Record<string, boolean>>(`
         select jsonb_build_object(
-          'anon', has_function_privilege('anon', 'public.record_branch_heartbeat(uuid,text,integer)', 'EXECUTE'),
-          'auth', has_function_privilege('authenticated', 'public.record_branch_heartbeat(uuid,text,integer)', 'EXECUTE'),
-          'service', has_function_privilege('service_role', 'public.record_branch_heartbeat(uuid,text,integer)', 'EXECUTE'),
-          'secdef', (select prosecdef from pg_proc where oid = 'public.record_branch_heartbeat(uuid,text,integer)'::regprocedure)
+          'anon', has_function_privilege('anon', 'public.record_branch_heartbeat(uuid,text,integer,jsonb)', 'EXECUTE'),
+          'auth', has_function_privilege('authenticated', 'public.record_branch_heartbeat(uuid,text,integer,jsonb)', 'EXECUTE'),
+          'service', has_function_privilege('service_role', 'public.record_branch_heartbeat(uuid,text,integer,jsonb)', 'EXECUTE'),
+          'secdef', (select prosecdef from pg_proc where oid = 'public.record_branch_heartbeat(uuid,text,integer,jsonb)'::regprocedure)
         )::text;
       `);
       assert.deepEqual(acl, { anon: false, auth: false, service: true, secdef: true });

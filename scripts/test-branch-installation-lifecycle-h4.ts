@@ -62,7 +62,7 @@ const CANDIDATE_PG_BINS = [
 /** Point-in-time suites may replay migrations that predate the dedicated heartbeat RPC. */
 function heartbeatRpcAvailable(pg: { queryJson<T>(sql: string): T }): boolean {
   return pg.queryJson<{ ok: boolean }>(
-    `select jsonb_build_object('ok', to_regprocedure('public.record_branch_heartbeat(uuid,text,integer)') is not null)::text;`,
+    `select jsonb_build_object('ok', exists (select 1 from pg_proc where proname = 'record_branch_heartbeat' and pronamespace = 'public'::regnamespace))::text;`,
   ).ok;
 }
 

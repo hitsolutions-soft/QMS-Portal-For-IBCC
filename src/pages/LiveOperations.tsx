@@ -27,6 +27,7 @@ import { getKarachiDateString } from '../lib/operationalDate';
 import { StatCard } from '../components/common/StatCard';
 import { Badge } from '../components/common/Badge';
 import { EmptyState } from '../components/common/EmptyState';
+import { dispenserStatusLabel, serverStatusLabel } from '../lib/connectivityLabels';
 import { BranchDetailModal } from '../components/modals/BranchDetailModal';
 import { CounterDetailModal } from '../components/modals/CounterDetailModal';
 
@@ -317,9 +318,14 @@ export function LiveOperations({ access, hasGlobalAccess: _hasGlobalAccess }: Li
                         Code: {b.branch_code} · {b.timezone}
                       </p>
                     </div>
-                    <Badge variant={b.is_connected ? 'green' : 'red'}>
-                      {b.is_connected ? 'ONLINE' : 'OFFLINE'}
-                    </Badge>
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                      <Badge variant={serverStatusLabel(b.is_connected).variant}>
+                        {serverStatusLabel(b.is_connected).text}
+                      </Badge>
+                      <Badge variant={dispenserStatusLabel(b.dispenser_state, b.active_dispensers).variant} size="sm">
+                        {dispenserStatusLabel(b.dispenser_state, b.active_dispensers).text}
+                      </Badge>
+                    </div>
                   </div>
 
                   <div className="card-kpi-row">
@@ -377,13 +383,19 @@ export function LiveOperations({ access, hasGlobalAccess: _hasGlobalAccess }: Li
                       </strong>
                     </div>
                     <div className="telemetry-item">
-                      <span>Sync Status:</span>
+                      <span>Server Status:</span>
                       <span style={{ color: b.is_connected ? '#53d6a0' : '#e57373', fontWeight: 600 }}>
                         {b.is_connected
-                          ? 'Connected (Heartbeat fresh)'
+                          ? 'Online (Heartbeat fresh)'
                           : b.last_heartbeat_at
-                          ? 'Disconnected (Stale heartbeat)'
+                          ? 'Offline (No heartbeat in 45 s)'
                           : 'Awaiting initial heartbeat'}
+                      </span>
+                    </div>
+                    <div className="telemetry-item">
+                      <span>Dispenser:</span>
+                      <span style={{ color: b.dispenser_state === 'active' ? '#53d6a0' : b.dispenser_state === 'inactive' ? '#e0ad65' : '#9fb3c8', fontWeight: 600 }}>
+                        {dispenserStatusLabel(b.dispenser_state, b.active_dispensers).detail}
                       </span>
                     </div>
                     <div className="telemetry-item">
