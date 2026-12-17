@@ -302,7 +302,11 @@ async function main() {
       assert.ok(hits.length >= result.log.length);
       for (const h of hits) {
         assert.equal(h.hasKey, true, 'x-branch-key required');
-        assert.equal(JSON.parse(h.bodyText).length, 0, 'Heartbeat must be an empty batch');
+        const parsed = JSON.parse(h.bodyText);
+        // A bare `[]`, or the object envelope `{ events: [], ui_activity }` used by
+        // Universal 2.0.3+ to report Dispenser UI activity.
+        const events = Array.isArray(parsed) ? parsed : parsed.events;
+        assert.ok(Array.isArray(events) && events.length === 0, 'Heartbeat must be an empty batch');
       }
       const ok = hits.filter((h) => h.status === 200).sort((a, b) => a.n - b.n);
       assert.ok(ok.every((h) => h.response.heartbeat_recorded === true), 'Every accepted heartbeat is recorded');

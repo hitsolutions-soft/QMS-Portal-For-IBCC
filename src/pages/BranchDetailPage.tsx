@@ -62,6 +62,7 @@ import {
 } from '../lib/data';
 import { canManageBranches } from '../lib/permissions';
 import { Badge } from '../components/common/Badge';
+import { dispenserStatusLabel } from '../lib/connectivityLabels';
 import { StatCard } from '../components/common/StatCard';
 import { EmptyState } from '../components/common/EmptyState';
 import { SearchInput } from '../components/common/SearchInput';
@@ -71,6 +72,9 @@ import { OperationalDatePicker } from '../components/common/OperationalDatePicke
 import { formatOperationalDateLabel, useOperationalDate } from '../lib/operationalDate';
 
 export type BranchDetailTab = 'overview' | 'live' | 'staff' | 'tickets' | 'connection';
+
+/** Matches Live Operations / Executive Dashboard: silent branches flip offline within ~1 min. */
+const CONNECTIVITY_POLL_MS = 15_000;
 
 interface BranchDetailPageProps {
   branch: Branch;
@@ -195,6 +199,25 @@ export function BranchDetailPage({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // Connectivity is computed when cards are read, so re-read them periodically:
+  // without this, a branch that goes silent keeps showing as online until reload.
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const cards = await loadBranchMonitoringCards();
+        const found = cards.find((c) => c.branch_id === branch.id);
+        if (!cancelled && found) setTelemetry(found);
+      } catch (err) {
+        console.warn('Branch connectivity refresh failed:', err);
+      }
+    }, CONNECTIVITY_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [branch.id]);
 
   // Handle QR Tracking Toggle
   async function handleToggleQrTracking() {
@@ -543,11 +566,14 @@ export function BranchDetailPage({
                   {isConnected ? <Wifi size={22} /> : <WifiOff size={22} />}
                 </div>
                 <div className="health-banner-text">
-                  <h3>{isConnected ? 'Branch Online' : 'Branch Offline — Awaiting Heartbeat'}</h3>
+                  <h3>{isConnected ? 'Branch Server Online' : 'Branch Server Offline — Awaiting Heartbeat'}</h3>
                   <p>
                     {isConnected
-                      ? 'Branch heartbeat received within the last 45 seconds (5-second heartbeat) and syncing normally.'
-                      : 'No heartbeat received within the last 45 seconds. Local branch operations continue normally and will sync upon reconnection.'}
+                      ? 'Branch server heartbeat received within the last 45 seconds (5-second heartbeat) and syncing normally.'
+                      : 'No server heartbeat received within the last 45 seconds: the branch backend/sync service is stopped or unreachable. Local data will sync upon reconnection.'}
+                  </p>
+                  <p>
+                    Dispenser: <strong>{dispenserStatusLabel(telemetry?.dispenser_state, telemetry?.active_dispensers).detail}</strong>
                   </p>
                   <div className="health-metadata-row">
                     <span>
@@ -585,9 +611,14 @@ export function BranchDetailPage({
                     )}
                   </div>
                 </div>
-                <Badge variant={isConnected ? 'green' : 'gray'} dot>
-                  {isConnected ? 'ONLINE' : 'OFFLINE'}
-                </Badge>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                  <Badge variant={isConnected ? 'green' : 'gray'} dot>
+                    {isConnected ? 'SERVER ONLINE' : 'SERVER OFFLINE'}
+                  </Badge>
+                  <Badge variant={dispenserStatusLabel(telemetry?.dispenser_state, telemetry?.active_dispensers).variant} size="sm">
+                    {dispenserStatusLabel(telemetry?.dispenser_state, telemetry?.active_dispensers).text}
+                  </Badge>
+                </div>
               </div>
 
               {/* Operational date selector (Asia/Karachi). Today by default. */}

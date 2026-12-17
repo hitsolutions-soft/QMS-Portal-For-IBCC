@@ -10,6 +10,7 @@ import {
 import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 import { Skeleton } from '../common/LoadingSkeleton';
+import { dispenserStatusLabel } from '../../lib/connectivityLabels';
 
 interface BranchDetailModalProps {
   branch: BranchMonitoringCard;
@@ -46,7 +47,20 @@ export function BranchDetailModal({ branch, onClose }: BranchDetailModalProps) {
       }
     }
     void load();
-    return () => { active = false; };
+    // Re-read connectivity so a branch that goes silent flips offline while open.
+    const timer = setInterval(() => {
+      loadBranchMonitoringCards()
+        .then((cards) => {
+          if (!active) return;
+          const matched = cards.find((c) => c.branch_id === branch.branch_id);
+          if (matched) setLiveCard(matched);
+        })
+        .catch(() => {});
+    }, 15_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
   }, [branch.branch_id]);
 
   const resolved = liveCard ?? branch;
@@ -96,8 +110,11 @@ export function BranchDetailModal({ branch, onClose }: BranchDetailModalProps) {
                   display: 'block',
                 }}
               >
-                {isConnected ? 'Branch Online & Synchronized' : 'Branch Offline / Awaiting Heartbeat'}
+                {isConnected ? 'Branch Server Online & Synchronized' : 'Branch Server Offline / Awaiting Heartbeat'}
               </strong>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                Dispenser: {dispenserStatusLabel(resolved.dispenser_state, resolved.active_dispensers).detail}
+              </div>
               <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
                 Last Heartbeat:{' '}
                 {resolved.last_heartbeat_at
@@ -110,9 +127,14 @@ export function BranchDetailModal({ branch, onClose }: BranchDetailModalProps) {
               </div>
             </div>
           </div>
-          <Badge variant={isConnected ? 'green' : 'red'} dot>
-            {isConnected ? 'CONNECTED' : 'DISCONNECTED'}
-          </Badge>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+            <Badge variant={isConnected ? 'green' : 'red'} dot>
+              {isConnected ? 'SERVER ONLINE' : 'SERVER OFFLINE'}
+            </Badge>
+            <Badge variant={dispenserStatusLabel(resolved.dispenser_state, resolved.active_dispensers).variant} size="sm">
+              {dispenserStatusLabel(resolved.dispenser_state, resolved.active_dispensers).text}
+            </Badge>
+          </div>
         </div>
 
         {/* Operational Metrics Grid */}

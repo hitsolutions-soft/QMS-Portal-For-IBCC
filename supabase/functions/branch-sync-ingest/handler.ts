@@ -64,6 +64,25 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * Optional Dispenser UI activity reported with heartbeats. Only whitelisted,
+ * well-typed fields pass; anything else yields null (ignored, never fatal).
+ */
+export function sanitizeUiActivity(value: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(value) || typeof value.dispenser_active !== 'boolean') return null;
+  const out: Record<string, unknown> = { dispenser_active: value.dispenser_active };
+  const n = value.active_dispensers;
+  if (typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 1000) {
+    out.active_dispensers = n;
+  }
+  return out;
+}
+
+function isMissingRpcSignatureError(error: { code?: string; message?: string }): boolean {
+  const code = String(error?.code ?? '');
+  return code === 'PGRST202' || code === '42883';
+}
+
 type BoundedReadResult =
   | { ok: true; text: string; byteLength: number }
   | { ok: false; reason: 'too_large' | 'read_error' };
@@ -286,6 +305,8 @@ export function createBranchSyncIngestHandler(config: IngestHandlerConfig) {
     // 4. Strict Top-Level Payload Validation (NEVER coerce malformed payloads into empty heartbeats)
     let events: unknown[];
     let protocolVersion = headerProtocol.version;
+    // Optional Dispenser UI activity snapshot carried by heartbeats (object envelope only).
+    let uiActivity: Record<string, unknown> | null = null;
 
     if (Array.isArray(body)) {
       events = body;
@@ -357,6 +378,7 @@ export function createBranchSyncIngestHandler(config: IngestHandlerConfig) {
       }
 
       events = body.events;
+      uiActivity = sanitizeUiActivity(body.ui_activity);
     } else {
       return reply(400, {
         success: false,
@@ -400,11 +422,20 @@ export function createBranchSyncIngestHandler(config: IngestHandlerConfig) {
     //    behind an in-flight event batch for the same installation. Lifecycle and
     //    protocol-ratchet checks raise the same SQLSTATEs as the batch RPC.
     if (events.length === 0) {
-      const { data: hbResult, error: hbError } = await db.rpc('record_branch_heartbeat', {
+      const hbArgs: Record<string, unknown> = {
         p_installation_id: installation.id,
         p_client_ip: clientIp,
         p_protocol_version: protocolVersion,
-      });
+      };
+      // Only send the optional argument when present, so this handler also works
+      // against a database that predates p_ui_activity.
+      if (uiActivity) hbArgs.p_ui_activity = uiActivity;
+      let { data: hbResult, error: hbError } = await db.rpc('record_branch_heartbeat', hbArgs);
+      if (hbError && uiActivity && isMissingRpcSignatureError(hbError)) {
+        // Database not yet migrated for UI activity: never lose the heartbeat itself.
+        delete hbArgs.p_ui_activity;
+        ({ data: hbResult, error: hbError } = await db.rpc('record_branch_heartbeat', hbArgs));
+      }
 
       if (hbError) {
         logger.error('branch-sync-ingest heartbeat RPC error:', hbError.code ?? 'UNKNOWN');
@@ -435,6 +466,7 @@ export function createBranchSyncIngestHandler(config: IngestHandlerConfig) {
         stale_events: [],
         watermarks_refresh_required: false,
         heartbeat_recorded: hbObj.heartbeat_recorded !== false,
+        ui_activity_recorded: hbObj.ui_activity_recorded === true,
         heartbeat_interval_seconds: HEARTBEAT_INTERVAL_SECONDS,
         server_time: hbObj.server_time ?? new Date().toISOString(),
       });

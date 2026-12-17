@@ -118,7 +118,19 @@ export interface BranchMonitoringCard {
   waiting_tickets: number;
   serving_tickets: number;
   completed_today: number;
+  /**
+   * Dispenser UI activity, reported by the branch server with each heartbeat and
+   * kept separate from server connectivity (`is_connected`):
+   * - active / inactive: the server is online and reports a Dispenser window open / none open
+   * - unknown: the server is offline, so Dispenser activity cannot be known
+   * - not_reported: the server is online but its software does not report UI activity
+   */
+  dispenser_state?: DispenserState;
+  active_dispensers?: number | null;
+  dispenser_last_active_at?: string | null;
 }
+
+export type DispenserState = 'active' | 'inactive' | 'unknown' | 'not_reported';
 
 export interface DepartmentMonitoring {
   branch_id: string;

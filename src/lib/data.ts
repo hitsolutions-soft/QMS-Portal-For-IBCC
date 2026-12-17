@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { deriveDispenserState, type DispenserTelemetryRow } from './dispenserState';
 import type {
   AuditLog,
   Branch,
@@ -287,9 +288,33 @@ export async function loadBranchMonitoringCards(): Promise<BranchMonitoringCard[
 
   const { data, error } = await supabase.rpc('get_branch_monitoring_cards');
   if (error) throw error;
-  return ((data ?? []) as BranchMonitoringCard[]).filter(
+  const cards = ((data ?? []) as BranchMonitoringCard[]).filter(
     (card) => card.branch_status !== 'inactive'
   );
+  return attachDispenserActivity(cards);
+}
+
+async function attachDispenserActivity(cards: BranchMonitoringCard[]): Promise<BranchMonitoringCard[]> {
+  const ids = cards.map((c) => c.installation_id).filter((id): id is string => Boolean(id));
+  let rows: DispenserTelemetryRow[] = [];
+  if (supabase && ids.length > 0) {
+    const { data, error } = await supabase
+      .from('branch_installation_telemetry')
+      .select('installation_id, ui_activity_reported_at, dispenser_active, active_dispensers, dispenser_last_active_at')
+      .in('installation_id', ids);
+    if (!error && Array.isArray(data)) rows = data as DispenserTelemetryRow[];
+  }
+  const byId = new Map(rows.map((r) => [r.installation_id, r]));
+  return cards.map((card) => {
+    const row = card.installation_id ? byId.get(card.installation_id) : undefined;
+    const state = deriveDispenserState(card, row);
+    return {
+      ...card,
+      dispenser_state: state,
+      active_dispensers: state === 'active' || state === 'inactive' ? (row?.active_dispensers ?? null) : null,
+      dispenser_last_active_at: row?.dispenser_last_active_at ?? null,
+    };
+  });
 }
 
 export async function loadDepartmentMonitoring(

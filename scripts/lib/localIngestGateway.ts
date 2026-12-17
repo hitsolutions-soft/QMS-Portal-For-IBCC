@@ -43,7 +43,14 @@ export function makeLocalIngestDbClient(pg: EphemeralLocalPostgres): IngestDbCli
       const ip = args.p_client_ip ? sqlLiteral(String(args.p_client_ip)) : 'NULL';
       const proto = String(Number(args.p_protocol_version ?? 1));
       if (fn === 'record_branch_heartbeat') {
-        return serviceRoleRpc(pg, `public.record_branch_heartbeat(${inst}::uuid, ${ip}, ${proto})`);
+        // Mirrors PostgREST: the optional p_ui_activity is passed only when present.
+        const ui = 'p_ui_activity' in args
+          ? `, p_ui_activity => ${sqlLiteral(JSON.stringify(args.p_ui_activity))}::jsonb`
+          : '';
+        return serviceRoleRpc(
+          pg,
+          `public.record_branch_heartbeat(p_installation_id => ${inst}::uuid, p_client_ip => ${ip}, p_protocol_version => ${proto}${ui})`,
+        );
       }
       if (fn === 'ingest_branch_event_batch') {
         return serviceRoleRpc(
