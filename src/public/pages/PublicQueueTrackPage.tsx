@@ -12,6 +12,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import {
@@ -527,6 +528,16 @@ export function PublicQueueTrackPage({
                 )}
               </div>
 
+              <div className="pub-stat-box pub-stat-behind">
+                <UserPlus size={18} />
+                <span>{t.ticketsBehind}</span>
+                <strong>
+                  {data.status === 'waiting' && typeof data.waiting_behind === 'number'
+                    ? String(data.waiting_behind)
+                    : '—'}
+                </strong>
+              </div>
+
               <div className="pub-stat-box pub-stat-wait">
                 <Clock3 size={18} />
                 <span>{t.estWait}</span>
@@ -540,7 +551,58 @@ export function PublicQueueTrackPage({
               </div>
             </div>
 
-            {/* Upcoming Numbers */}
+            {/* Your place: tickets just before and after yours (when the server reports them) */}
+            {data.status === 'waiting' && typeof data.waiting_behind === 'number' ? (
+            <div className="pub-upcoming-panel">
+              <div className="pub-upcoming-head">
+                <ListOrdered size={16} />
+                <h3>{t.yourPlace}</h3>
+              </div>
+              <div className="pub-place-strip">
+                <div className="pub-place-group">
+                  <span className="pub-place-label">{t.beforeYou}</span>
+                  {(data.tickets_ahead ?? []).length > 0 ? (
+                    <div className="pub-upcoming-list">
+                      {(data.waiting_ahead ?? 0) > (data.tickets_ahead ?? []).length && (
+                        <span className="pub-place-more">+{(data.waiting_ahead ?? 0) - (data.tickets_ahead ?? []).length}</span>
+                      )}
+                      {(data.tickets_ahead ?? []).map((num) => (
+                        <div key={`a-${num}`} className="pub-upcoming-chip">
+                          <strong className="pub-mono">{num}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="pub-upcoming-empty">{t.noneBefore}</p>
+                  )}
+                </div>
+                <div className="pub-place-group">
+                  <span className="pub-place-label">{t.yourTurnBadge}</span>
+                  <div className="pub-upcoming-chip pub-upcoming-own">
+                    <strong className="pub-mono">{data.ticket_number}</strong>
+                    {data.queue_position ? <span className="pub-upcoming-order">#{data.queue_position}</span> : null}
+                  </div>
+                </div>
+                <div className="pub-place-group">
+                  <span className="pub-place-label">{t.afterYou}</span>
+                  {(data.tickets_behind ?? []).length > 0 ? (
+                    <div className="pub-upcoming-list">
+                      {(data.tickets_behind ?? []).map((num) => (
+                        <div key={`b-${num}`} className="pub-upcoming-chip">
+                          <strong className="pub-mono">{num}</strong>
+                        </div>
+                      ))}
+                      {data.waiting_behind > (data.tickets_behind ?? []).length && (
+                        <span className="pub-place-more">+{data.waiting_behind - (data.tickets_behind ?? []).length}</span>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="pub-upcoming-empty">{t.noneAfter}</p>
+                  )}
+                </div>
+              </div>
+            </div>
+            ) : (
             <div className="pub-upcoming-panel">
               <div className="pub-upcoming-head">
                 <ListOrdered size={16} />
@@ -566,6 +628,7 @@ export function PublicQueueTrackPage({
                 <p className="pub-upcoming-empty">{t.noUpcoming}</p>
               )}
             </div>
+            )}
 
             <div className="pub-sync-footer">
               <span>

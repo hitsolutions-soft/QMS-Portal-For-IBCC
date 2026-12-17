@@ -60,6 +60,12 @@ function buildPublicHeaders(): Record<string, string> {
   };
 }
 
+function toTicketList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.map((item) => String(item).trim()).filter(Boolean).slice(0, 10)
+    : [];
+}
+
 function normalizeQueueStatus(raw: Record<string, unknown>): PublicQueueStatus {
   const found = Boolean(raw.found);
   const upcoming = Array.isArray(raw.upcoming_tickets)
@@ -89,6 +95,9 @@ function normalizeQueueStatus(raw: Record<string, unknown>): PublicQueueStatus {
           ? raw.current_serving_ticket
           : null,
     upcoming_tickets: upcoming,
+    waiting_behind: typeof raw.waiting_behind === 'number' ? raw.waiting_behind : null,
+    tickets_ahead: toTicketList(raw.tickets_ahead),
+    tickets_behind: toTicketList(raw.tickets_behind),
     queue_position: typeof raw.queue_position === 'number' ? raw.queue_position : null,
     waiting_ahead:
       typeof raw.waiting_ahead === 'number'
