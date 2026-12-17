@@ -1,10 +1,12 @@
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL ?? '').trim();
+const supabaseUrl = (
+  typeof import.meta.env !== 'undefined' ? (import.meta.env.VITE_SUPABASE_URL ?? '') : ''
+).trim();
 const supabasePublishableKey = (
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  import.meta.env.VITE_SUPABASE_ANON_KEY ||
-  ''
+  typeof import.meta.env !== 'undefined'
+    ? (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY || '')
+    : ''
 ).trim();
 
 export const isSupabaseConfigured = Boolean(
@@ -16,7 +18,7 @@ export const isSupabaseConfigured = Boolean(
 export const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabasePublishableKey, {
       auth: {
-        storage: window.sessionStorage,
+        storage: typeof window !== 'undefined' ? window.sessionStorage : undefined,
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,

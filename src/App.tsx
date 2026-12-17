@@ -1,14 +1,22 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Activity, AlertCircle, ArrowUpRight,
-  Fingerprint, KeyRound, LockKeyhole, RefreshCw, Shield, ShieldCheck, Eye, EyeOff, Copy, Check,
+  KeyRound, LockKeyhole, RefreshCw, Shield, ShieldCheck, Eye, EyeOff,
 } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
 import { loadPortalAccess, loadRecentAuditLogs, loadPortalUsers } from './lib/data';
-import { resolveAuthGate, verifyTotp, type AuthGateResult } from './lib/auth';
+import {
+  DEV_BYPASS_PORTAL_ACCESS,
+  isDevAuthBypassEnabled,
+  isDevBypassSession,
+  resolveAuthGate,
+  type AuthGateResult,
+} from './lib/auth';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import type { AuditLog, Branch, PageId, PortalAccess, PortalRole, PortalUser } from './lib/types';
 import { roleLabels } from './lib/permissions';
+import { applyTheme, useTheme } from './lib/theme';
+import { useFullscreen } from './lib/fullscreen';
 
 // Components & Modals
 import { Sidebar } from './components/layout/Sidebar';
@@ -18,26 +26,91 @@ import { InviteUserModal } from './components/modals/InviteUserModal';
 import { UserDetailModal } from './components/modals/UserDetailModal';
 import { AuditDetailModal } from './components/modals/AuditDetailModal';
 
-// Five Primary Pages (per architecture directive)
+// Primary Pages
 import { ExecutiveDashboard } from './pages/ExecutiveDashboard';
 import { BranchManagement } from './pages/BranchManagement';
+import { ReportsPage } from './pages/ReportsPage';
+import { AnalyticsPage } from './pages/AnalyticsPage';
 import { UserManagement } from './pages/UserManagement';
 import { AuditLogs } from './pages/AuditLogs';
 import { SystemSettings } from './pages/SystemSettings';
-import { PublicQueueTrack } from './pages/PublicQueueTrack';
+import { PublicApp } from './public/PublicApp';
+import { detectLegacyPublicRouteOnAdminHost } from './public/router';
 
-function checkIsPublicTrack(): boolean {
-  if (typeof window === 'undefined') return false;
-  const hash = window.location.hash || '';
-  const path = window.location.pathname || '';
-  const search = window.location.search || '';
-  if (hash.startsWith('#/track') || hash.startsWith('#track')) return true;
-  if (path.startsWith('/track') || path.endsWith('/track') || path === '/track') return true;
-  const params = new URLSearchParams(search);
-  if (params.has('token') || params.has('t')) return true;
-  const hashParams = new URLSearchParams(hash.includes('?') ? hash.split('?')[1] : '');
-  if (hashParams.has('token') || hashParams.has('t')) return true;
-  return false;
+const TAB_BRANCH_STORAGE_KEY = 'qms_tab_selected_branch_id';
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'qms_sidebar_collapsed';
+const SIDEBAR_ID = 'portal-sidebar';
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+const VALID_PAGES: ReadonlySet<PageId> = new Set([
+  'dashboard',
+  'branches',
+  'reports',
+  'analytics',
+  'users',
+  'settings',
+  'audit',
+]);
+
+function readInitialPageFromUrl(): PageId {
+  if (typeof window === 'undefined') return 'dashboard';
+  const raw = new URLSearchParams(window.location.search).get('page')?.trim().toLowerCase();
+  if (raw === 'logs' || raw === 'system-logs') return 'audit';
+  if (raw && VALID_PAGES.has(raw as PageId)) return raw as PageId;
+  return 'dashboard';
+}
+
+function readInitialBranchFromTab(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const fromUrl = params.get('branch')?.trim();
+  if (fromUrl) {
+    if (fromUrl === 'all') {
+      try {
+        window.sessionStorage.removeItem(TAB_BRANCH_STORAGE_KEY);
+      } catch {
+        // Ignore storage access restrictions
+      }
+      return null;
+    }
+    try {
+      window.sessionStorage.setItem(TAB_BRANCH_STORAGE_KEY, fromUrl);
+    } catch {
+      // Ignore storage access restrictions
+    }
+    return fromUrl;
+  }
+  if (params.has('page')) {
+    try {
+      window.sessionStorage.removeItem(TAB_BRANCH_STORAGE_KEY);
+    } catch {
+      // Ignore storage access restrictions
+    }
+    return null;
+  }
+  try {
+    const stored = window.sessionStorage.getItem(TAB_BRANCH_STORAGE_KEY)?.trim();
+    return stored && stored !== 'all' ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+const PUBLIC_SERVICES_URL = (import.meta.env.VITE_PUBLIC_SERVICES_URL ?? '').trim().replace(/\/+$/, '');
+
+function getLegacyPublicRoute() {
+  if (typeof window === 'undefined') return { isPublic: false, targetPath: '/' };
+  return detectLegacyPublicRouteOnAdminHost(
+    window.location.pathname,
+    window.location.search,
+    window.location.hash,
+  );
 }
 
 function getErrorMessage(error: unknown): string {
@@ -45,15 +118,18 @@ function getErrorMessage(error: unknown): string {
 }
 
 export default function App() {
-  const [isPublicTrack, setIsPublicTrack] = useState(checkIsPublicTrack);
+  const [legacyPublicRoute, setLegacyPublicRoute] = useState(getLegacyPublicRoute);
   const [session, setSession] = useState<Session | null>(null);
+  const [sessionLoaded, setSessionLoaded] = useState(!supabase);
+  const [bypassDismissed, setBypassDismissed] = useState(false);
   const [gate, setGate] = useState<AuthGateResult | null>(null);
   const [checking, setChecking] = useState(true);
   const [authError, setAuthError] = useState('');
+  const devBypassActive = isDevAuthBypassEnabled() && !bypassDismissed;
 
   useEffect(() => {
     function handleLocation() {
-      setIsPublicTrack(checkIsPublicTrack());
+      setLegacyPublicRoute(getLegacyPublicRoute());
     }
     window.addEventListener('hashchange', handleLocation);
     window.addEventListener('popstate', handleLocation);
@@ -64,70 +140,92 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (legacyPublicRoute.isPublic && PUBLIC_SERVICES_URL && typeof window !== 'undefined') {
+      const destination = `${PUBLIC_SERVICES_URL}${legacyPublicRoute.targetPath}`;
+      if (window.location.href !== destination) {
+        window.location.replace(destination);
+      }
+    }
+  }, [legacyPublicRoute]);
+
+  useEffect(() => {
+    if (legacyPublicRoute.isPublic) {
+      return;
+    }
     if (!supabase) {
-      setChecking(false);
-      setGate({ status: 'error', message: 'Supabase configuration is missing.' });
+      setSessionLoaded(true);
+      if (!isDevAuthBypassEnabled()) {
+        setChecking(false);
+        setGate({ status: 'error', message: 'Supabase configuration is missing.' });
+      }
       return;
     }
 
     let active = true;
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (nextSession) setBypassDismissed(false);
       setSession(nextSession);
     });
 
-    void supabase.auth.getSession().then(({ data, error }) => {
-      if (!active) return;
-      if (error) setAuthError(error.message);
-      setSession(data.session);
-      setChecking(false);
-    });
+    void supabase.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) setAuthError(error.message);
+        setSession(data.session);
+      })
+      .finally(() => {
+        if (active) setSessionLoaded(true);
+      });
 
     return () => {
       active = false;
       listener.subscription.unsubscribe();
     };
-  }, []);
+  }, [legacyPublicRoute.isPublic]);
 
   useEffect(() => {
-    let active = true;
-    if (!session) {
-      setGate({ status: 'signed-out' });
-      setChecking(false);
+    if (legacyPublicRoute.isPublic || !sessionLoaded) {
       return;
     }
+    if (!supabase && !devBypassActive) {
+      return;
+    }
+    let active = true;
     setChecking(true);
-    void resolveAuthGate(session).then((result) => {
+    void resolveAuthGate(session, { allowDevBypass: !bypassDismissed }).then((result) => {
       if (!active) return;
       setGate(result);
       setChecking(false);
     });
     return () => { active = false; };
-  }, [session]);
+  }, [session, sessionLoaded, bypassDismissed, devBypassActive, legacyPublicRoute.isPublic]);
 
   async function signOut() {
-    if (!supabase) return;
-    await supabase.auth.signOut();
+    setBypassDismissed(true);
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
     setSession(null);
     setGate({ status: 'signed-out' });
   }
 
-  if (isPublicTrack) {
-    return <PublicQueueTrack />;
+  if (legacyPublicRoute.isPublic) {
+    // Public citizen pages have their own light styling; never show them with portal dark tokens.
+    applyTheme('light');
+    if (PUBLIC_SERVICES_URL) {
+      return <LoadingScreen />;
+    }
+    return <PublicApp standaloneMode={false} />;
   }
 
-  if (!isSupabaseConfigured) return <ConfigurationScreen />;
+  if (!isSupabaseConfigured && !devBypassActive) return <ConfigurationScreen />;
   if (checking || !gate) return <LoadingScreen />;
   if (gate.status === 'signed-out') {
     return <LoginScreen error={authError} onClearError={() => setAuthError('')} />;
   }
   if (gate.status === 'error') {
     return <BlockingScreen title="Authentication could not be verified" detail={gate.message} onSignOut={signOut} />;
-  }
-  if (gate.status === 'mfa-enrollment-required') {
-    return <MfaEnrollmentScreen onVerified={() => session && setSession({ ...session })} onSignOut={signOut} />;
-  }
-  if (gate.status === 'mfa-challenge') {
-    return <MfaChallengeScreen factorId={gate.factorId} onVerified={() => session && setSession({ ...session })} onSignOut={signOut} />;
   }
   if (gate.status === 'ready') {
     return <PortalScreen session={gate.session} onSignOut={signOut} />;
@@ -197,7 +295,7 @@ function LoginScreen({ error, onClearError }: { error: string; onClearError: () 
           <p className="story-copy">A secure central workspace for monitoring queue operations, branch performance and accountability across all regional offices.</p>
           <div className="story-assurances">
             <div><ShieldCheck size={18} /><span>PostgreSQL Row-Level Security Enforced</span></div>
-            <div><Fingerprint size={18} /><span>Multi-Factor Authentication (AAL2 TOTP)</span></div>
+            <div><LockKeyhole size={18} /><span>Active Account &amp; Role-Based Access Control</span></div>
             <div><Activity size={18} /><span>Tamper-Proof Immutable Audit Logging</span></div>
           </div>
         </div>
@@ -257,134 +355,13 @@ function LoginScreen({ error, onClearError }: { error: string; onClearError: () 
           <button className="button button-primary login-submit" disabled={busy} type="submit">{busy ? <><RefreshCw className="spin" size={16} /> Verifying…</> : <>Sign in securely <ArrowUpRight size={17} /></>}</button>
           <div className="login-footnote">
             <ShieldCheck size={16} />{' '}
-            {import.meta.env.DEV
-              ? 'Development mode: email/password sign-in active (TOTP MFA bypassed).'
-              : 'MFA verification is required after password authentication.'}
+            Authenticated via registered email and password with active-account and RLS enforcement.
           </div>
         </form>
         <div className="login-panel-bottom"><span>Access is monitored and recorded.</span><span>QMS HO · v0.1.0-complete</span></div>
       </section>
     </div>
   );
-}
-
-function MfaChallengeScreen({ factorId, onVerified, onSignOut }: { factorId: string; onVerified: () => void; onSignOut: () => void }) {
-  const [code, setCode] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    setError(''); setBusy(true);
-    try {
-      await verifyTotp(factorId, code);
-      onVerified();
-    } catch {
-      setError('The verification code was not accepted. Check the authenticator app and try again.');
-    } finally { setBusy(false); }
-  }
-
-  return (
-    <MfaShell title="Verify your identity" description="Enter the current six-digit code from your registered authenticator app.">
-      <form onSubmit={submit} className="mfa-form">
-        <label htmlFor="totp-code">Authenticator code</label>
-        <input id="totp-code" className="otp-input" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,8}" value={code} onChange={(event) => setCode(event.target.value.replace(/[^0-9 ]/g, '').slice(0, 8))} placeholder="000 000" required />
-        {error && <div className="inline-error"><AlertCircle size={15} />{error}</div>}
-        <button className="button button-primary" disabled={busy || code.replace(/\s/g, '').length < 6}>{busy ? 'Verifying…' : 'Verify and continue'}</button>
-      </form>
-      <button className="text-button" onClick={onSignOut}>Sign out</button>
-    </MfaShell>
-  );
-}
-
-function MfaEnrollmentScreen({ onVerified, onSignOut }: { onVerified: () => void; onSignOut: () => void }) {
-  const [factorId, setFactorId] = useState('');
-  const [secret, setSecret] = useState('');
-  const [code, setCode] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [copied, setCopied] = useState(false);
-
-  async function beginEnrollment() {
-    if (!supabase) return;
-    setBusy(true); setError('');
-    try {
-      const { data: existingFactors, error: listError } = await supabase.auth.mfa.listFactors();
-      if (listError) throw listError;
-      const staleUnverified = (existingFactors?.all ?? []).filter(
-        (f) => f.factor_type === 'totp' && f.status === 'unverified'
-      );
-      for (const stale of staleUnverified) {
-        const { error: unenrollError } = await supabase.auth.mfa.unenroll({ factorId: stale.id });
-        if (unenrollError) throw unenrollError;
-      }
-      const { data, error: enrollError } = await supabase.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'QMS Head Office Authenticator' });
-      if (enrollError) throw enrollError;
-      setFactorId(data.id);
-      setSecret(data.totp.secret);
-    } catch (enrollError) { setError(getErrorMessage(enrollError)); }
-    finally { setBusy(false); }
-  }
-
-  async function copySecret() {
-    if (!secret) return;
-    await navigator.clipboard.writeText(secret);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  }
-
-  async function confirmEnrollment(event: FormEvent) {
-    event.preventDefault();
-    if (!factorId || !supabase) return;
-    setBusy(true); setError('');
-    try {
-      await verifyTotp(factorId, code);
-      onVerified();
-    } catch {
-      setError('Verification failed. Confirm the secret is entered correctly in your authenticator app.');
-    } finally { setBusy(false); }
-  }
-
-  return (
-    <MfaShell title="Set up mandatory MFA" description="Before entering the portal, register an authenticator app. This account is not allowed to access QMS data without MFA.">
-      {!factorId ? (
-        <button className="button button-primary" onClick={beginEnrollment} disabled={busy}>{busy ? 'Preparing setup…' : 'Set up authenticator'}</button>
-      ) : (
-        <form className="mfa-form" onSubmit={confirmEnrollment}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '16px' }}>
-            <label style={{ margin: 0 }}>Manual setup key</label>
-            <button
-              type="button"
-              onClick={copySecret}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '4px',
-                fontSize: '11px',
-                color: copied ? '#059669' : '#0284c7',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              {copied ? <Check size={13} /> : <Copy size={13} />}
-              {copied ? 'Copied' : 'Copy Key'}
-            </button>
-          </div>
-          <div className="secret-box">{secret}</div>
-          <p className="tiny-note" style={{ marginTop: '6px' }}>Add this key to Google Authenticator, Microsoft Authenticator, or 1Password. Keep it private.</p>
-          <label htmlFor="enroll-code" style={{ marginTop: '16px' }}>Enter the six-digit code</label>
-          <input id="enroll-code" className="otp-input" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" required />
-          <button className="button button-primary" disabled={busy || code.length !== 6}>{busy ? 'Activating MFA…' : 'Activate MFA and continue'}</button>
-        </form>
-      )}
-      {error && <div className="inline-error"><AlertCircle size={15} />{error}</div>}
-      <button className="text-button" onClick={onSignOut}>Sign out</button>
-    </MfaShell>
-  );
-}
-
-function MfaShell({ title, description, children }: { title: string; description: string; children: ReactNode }) {
-  return <div className="center-screen"><div className="mfa-card"><div className="brand-mark"><Fingerprint size={25} /></div><p className="eyebrow">MULTI-FACTOR AUTHENTICATION</p><h2>{title}</h2><p className="muted">{description}</p>{children}<div className="mfa-security"><LockKeyhole size={14} /> Protected by database-level MFA enforcement</div></div></div>;
 }
 
 /* ==========================================================================
@@ -397,10 +374,26 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
   const [users, setUsers] = useState<PortalUser[]>([]);
   const [dataError, setDataError] = useState('');
   const [loadingData, setLoadingData] = useState(true);
-  const [activePage, setActivePage] = useState<PageId>('dashboard');
-  const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
+  const [activePage, setActivePage] = useState<PageId>(readInitialPageFromUrl);
+  const [selectedBranchId, setSelectedBranchId] = useState<string | null>(readInitialBranchFromTab);
+  const [branchDetailTargetId, setBranchDetailTargetId] = useState<string | null>(() =>
+    readInitialPageFromUrl() === 'branches' ? readInitialBranchFromTab() : null
+  );
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
+  const { theme, toggleTheme } = useTheme();
+  const { supported: fullscreenSupported, isFullscreen, toggleFullscreen } = useFullscreen();
+  const closeSidebar = useCallback(() => setSidebarOpen(false), []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, sidebarCollapsed ? '1' : '0');
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }, [sidebarCollapsed]);
   const [refreshing, setRefreshing] = useState(false);
+  const hasInitializedUrlRef = useRef(false);
 
   // Modal Dialog States
   const [branchModalOpen, setBranchModalOpen] = useState(false);
@@ -409,7 +402,78 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
   const [selectedUser, setSelectedUser] = useState<PortalUser | null>(null);
   const [selectedLog, setSelectedLog] = useState<AuditLog | null>(null);
 
+  const devBypassSession = isDevBypassSession(session);
+
+  function updateTabBranch(nextBranchId: string | null) {
+    setSelectedBranchId(nextBranchId);
+    if (typeof window !== 'undefined') {
+      try {
+        if (nextBranchId) {
+          window.sessionStorage.setItem(TAB_BRANCH_STORAGE_KEY, nextBranchId);
+        } else {
+          window.sessionStorage.removeItem(TAB_BRANCH_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }
+
+  function openBranchInNewTab(branchId: string, targetPage: PageId = 'dashboard') {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('page', targetPage);
+    url.searchParams.set('branch', branchId);
+    url.hash = '';
+    window.open(url.toString(), '_blank');
+  }
+
+  // Keep current tab URL synchronized with active page & tab-scoped branch selection
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('page', activePage);
+    if (selectedBranchId) {
+      url.searchParams.set('branch', selectedBranchId);
+    } else {
+      url.searchParams.delete('branch');
+    }
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl !== currentUrl) {
+      if (hasInitializedUrlRef.current) {
+        window.history.pushState(null, '', nextUrl);
+      } else {
+        window.history.replaceState(null, '', nextUrl);
+      }
+    }
+    hasInitializedUrlRef.current = true;
+  }, [activePage, selectedBranchId]);
+
+  // Synchronize per-tab state when user uses browser Back / Forward navigation
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    function handlePopState() {
+      const nextPage = readInitialPageFromUrl();
+      const nextBranch = readInitialBranchFromTab();
+      setActivePage(nextPage);
+      setSelectedBranchId(nextBranch);
+      setBranchDetailTargetId(nextPage === 'branches' ? nextBranch : null);
+    }
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   async function refresh() {
+    if (devBypassSession) {
+      setAccess(DEV_BYPASS_PORTAL_ACCESS);
+      setLogs([]);
+      setUsers([]);
+      setDataError('');
+      setLoadingData(false);
+      setRefreshing(false);
+      return;
+    }
     if (!supabase) return;
     setRefreshing(true);
     setDataError('');
@@ -443,14 +507,59 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
     void refresh();
   }, [session.user.id]);
 
+  // Clear invalid selected branch IDs if the branch is no longer in authorized registered branches
+  useEffect(() => {
+    if (!access || !selectedBranchId) return;
+    const exists = access.branches.some((b) => b.id === selectedBranchId);
+    if (!exists) {
+      updateTabBranch(null);
+      setBranchDetailTargetId(null);
+    }
+  }, [access, selectedBranchId]);
+
   const roles = useMemo<PortalRole[]>(() => [
     ...(access?.globalRoles ?? []),
     ...(access?.memberships.map((membership) => membership.role) ?? []),
   ], [access]);
 
   const hasGlobalAccess = (access?.globalRoles.length ?? 0) > 0;
+  const canViewReports = hasGlobalAccess || roles.includes('branch_manager');
   const displayName = session.user.user_metadata?.display_name || session.user.email?.split('@')[0] || 'Portal User';
   const primaryRole = roles[0] ? roleLabels[roles[0]] : 'No role assigned';
+
+  const selectedBranch = useMemo(
+    () => (selectedBranchId && access ? access.branches.find((b) => b.id === selectedBranchId) ?? null : null),
+    [access, selectedBranchId]
+  );
+
+  // Reflect per-tab branch selection in browser tab title
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.title = selectedBranch
+      ? `${selectedBranch.name} (${selectedBranch.code}) · HITZ QMS`
+      : 'HITZ QMS — Head Office Portal';
+  }, [selectedBranch]);
+
+  // Guard role-restricted routes if accessed directly via query string
+  const effectivePage: PageId = useMemo(() => {
+    if ((activePage === 'users' || activePage === 'settings') && !hasGlobalAccess) {
+      return 'dashboard';
+    }
+    if ((activePage === 'reports' || activePage === 'analytics') && !canViewReports) {
+      return 'dashboard';
+    }
+    return activePage;
+  }, [activePage, hasGlobalAccess, canViewReports]);
+
+  function handleNavigate(page: PageId) {
+    if (page === 'dashboard') {
+      updateTabBranch(null);
+      setBranchDetailTargetId(null);
+    } else if (page === 'branches') {
+      setBranchDetailTargetId(null);
+    }
+    setActivePage(page);
+  }
 
   if (!loadingData && access && roles.length === 0) {
     return (
@@ -466,20 +575,34 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
     <div className="app-shell">
       {/* Sidebar Navigation */}
       <Sidebar
-        activePage={activePage}
-        onNavigate={setActivePage}
+        id={SIDEBAR_ID}
+        activePage={effectivePage}
+        onNavigate={handleNavigate}
         isOpen={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
+        isCollapsed={sidebarCollapsed}
+        onClose={closeSidebar}
         roles={roles}
         displayName={displayName}
+        sessionEmail={session.user.email}
+        branchCount={access?.branches.length ?? 0}
         onSignOut={onSignOut}
       />
 
       <main className="main-area">
         {/* Top Header Bar */}
         <Topbar
-          activePage={activePage}
+          activePage={effectivePage}
+          selectedBranch={selectedBranch}
           onOpenSidebar={() => setSidebarOpen(true)}
+          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+          sidebarOpen={sidebarOpen}
+          sidebarCollapsed={sidebarCollapsed}
+          sidebarId={SIDEBAR_ID}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          fullscreenSupported={fullscreenSupported}
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={() => void toggleFullscreen()}
           onRefresh={() => void refresh()}
           refreshing={refreshing}
           displayName={displayName}
@@ -507,15 +630,20 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
             </div>
           ) : access && (
             <>
-              {activePage === 'dashboard' && (
+              {effectivePage === 'dashboard' && (
                 <ExecutiveDashboard
                   access={access}
                   logs={logs}
                   roles={roles}
                   hasGlobalAccess={hasGlobalAccess}
-                  onNavigate={setActivePage}
-                  onSelectBranch={(branchId) => {
-                    setSelectedBranchId(branchId);
+                  isDevBypass={devBypassSession}
+                  selectedBranchId={selectedBranchId}
+                  onChangeSelectedBranch={updateTabBranch}
+                  onOpenBranchInNewTab={openBranchInNewTab}
+                  onNavigate={handleNavigate}
+                  onOpenBranchDetail={(branchId) => {
+                    updateTabBranch(branchId);
+                    setBranchDetailTargetId(branchId);
                     setActivePage('branches');
                   }}
                   onOpenAddBranch={() => {
@@ -526,12 +654,14 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
                 />
               )}
 
-              {activePage === 'branches' && (
+              {effectivePage === 'branches' && (
                 <BranchManagement
                   access={access}
                   roles={roles}
                   hasGlobalAccess={hasGlobalAccess}
-                  initialSelectedBranchId={selectedBranchId}
+                  initialSelectedBranchId={branchDetailTargetId}
+                  onOpenBranchInNewTab={openBranchInNewTab}
+                  onSelectBranchScope={updateTabBranch}
                   onOpenAddBranch={() => {
                     setBranchToEdit(null);
                     setBranchModalOpen(true);
@@ -543,7 +673,29 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
                 />
               )}
 
-              {activePage === 'users' && (
+              {effectivePage === 'reports' && (
+                <ReportsPage
+                  access={access}
+                  hasGlobalAccess={hasGlobalAccess}
+                  isDevBypass={devBypassSession}
+                  selectedBranchId={selectedBranchId}
+                  onChangeSelectedBranch={updateTabBranch}
+                  onOpenBranchInNewTab={openBranchInNewTab}
+                />
+              )}
+
+              {effectivePage === 'analytics' && (
+                <AnalyticsPage
+                  access={access}
+                  hasGlobalAccess={hasGlobalAccess}
+                  isDevBypass={devBypassSession}
+                  selectedBranchId={selectedBranchId}
+                  onChangeSelectedBranch={updateTabBranch}
+                  onOpenBranchInNewTab={openBranchInNewTab}
+                />
+              )}
+
+              {effectivePage === 'users' && (
                 <UserManagement
                   users={users}
                   roles={roles}
@@ -553,31 +705,29 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
                 />
               )}
 
-              {activePage === 'audit' && (
-                <AuditLogs
-                  logs={logs}
-                  branches={access.branches}
-                  hasGlobalAccess={hasGlobalAccess}
-                  onSelectLog={setSelectedLog}
-                />
-              )}
-
-              {activePage === 'settings' && (
+              {effectivePage === 'settings' && (
                 <SystemSettings
                   access={access}
                   roles={roles}
                   sessionEmail={session.user.email || 'internal'}
                 />
               )}
+
+              {effectivePage === 'audit' && (
+                <AuditLogs
+                  logs={logs}
+                  branches={access.branches}
+                  hasGlobalAccess={hasGlobalAccess}
+                  selectedBranchId={selectedBranchId}
+                  onSelectLog={setSelectedLog}
+                />
+              )}
             </>
           )}
 
           <footer className="page-footer">
-            <span>HITZ QMS · CENTRAL HEAD OFFICE</span>
-            <span>
-              <LockKeyhole size={12} /> Authenticated session: {session.user.email}
-            </span>
-            <span>HEAD OFFICE PORTAL v0.1.0-complete</span>
+            <span>HITZ QMS · IBCC Head Office Portal</span>
+            <span>{session.user.email || displayName}</span>
           </footer>
         </div>
       </main>

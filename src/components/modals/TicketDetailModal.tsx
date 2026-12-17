@@ -61,7 +61,7 @@ export function TicketDetailModal({ ticket, onClose }: TicketDetailModalProps) {
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
         {/* Status & Key Parameters */}
-        <div className="card-kpi-row" style={{ padding: '14px 16px', background: 'var(--bg-subtle)', borderRadius: 'var(--radius-lg)', border: '1px solid var(--border-light)' }}>
+        <div className="card-kpi-row">
           <div className="card-kpi-item">
             <strong style={{ fontSize: 16 }}>
               <Badge variant={getStatusVariant(ticket.status)}>
@@ -91,18 +91,7 @@ export function TicketDetailModal({ ticket, onClose }: TicketDetailModalProps) {
         </div>
 
         {/* Timestamps Panel */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(4, 1fr)',
-            gap: 10,
-            background: 'var(--bg-subtle)',
-            border: '1px solid var(--border-light)',
-            borderRadius: 'var(--radius-md)',
-            padding: '12px 14px',
-            fontSize: 11,
-          }}
-        >
+        <div className="ticket-timestamps-grid">
           <div>
             <div style={{ color: 'var(--text-muted)', textTransform: 'uppercase', fontSize: 10, fontFamily: 'var(--mono)', fontWeight: 600 }}>
               1. ISSUED

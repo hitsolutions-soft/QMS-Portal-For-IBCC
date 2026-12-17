@@ -42,8 +42,8 @@ export function QrQueueTracking({ access, hasGlobalAccess }: QrQueueTrackingProp
   const [revokeResult, setRevokeResult] = useState<{ success: boolean; message: string } | null>(null);
 
   const selectedBranch = access.branches.find((b) => b.id === selectedBranchId);
-  const baseUrl = window.location.origin;
-  const trackingUrl = `${baseUrl}/#/track?b=${selectedBranch?.code || 'BRANCH'}&t=${sampleToken}`;
+  const publicBaseUrl = (import.meta.env.VITE_PUBLIC_SERVICES_URL || window.location.origin).replace(/\/+$/, '');
+  const trackingUrl = `${publicBaseUrl}/track/${encodeURIComponent(sampleToken)}`;
 
   // Generate QR code data URL whenever trackingUrl changes
   useEffect(() => {

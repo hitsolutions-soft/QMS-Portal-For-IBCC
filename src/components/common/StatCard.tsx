@@ -5,21 +5,36 @@ interface StatCardProps {
   value: string;
   detail: string;
   icon: ReactNode;
-  tone?: 'blue' | 'violet' | 'amber' | 'green' | 'teal';
+  tone?: 'blue' | 'violet' | 'amber' | 'green' | 'teal' | 'red' | 'slate';
+  accent?: 'blue' | 'red' | 'green' | 'amber' | 'slate' | 'none';
   pending?: boolean;
+  compactValue?: boolean;
 }
 
-export function StatCard({ label, value, detail, icon, tone = 'blue', pending }: StatCardProps) {
+export function StatCard({
+  label,
+  value,
+  detail,
+  icon,
+  tone = 'blue',
+  accent = 'none',
+  pending,
+  compactValue = false,
+}: StatCardProps) {
   return (
-    <div className="metric-card">
-      <div className="metric-top">
-        <span className="metric-label">{label}</span>
-        <div className={`metric-icon ${tone}`} aria-hidden="true">{icon}</div>
-      </div>
-      <div className={`metric-value ${pending ? 'pending' : ''}`}>{value}</div>
-      <div className="metric-detail">
-        {pending && <span className="pending-dot" />}
-        <span>{detail}</span>
+    <div className={`metric-card ${accent !== 'none' ? `accent-${accent}` : ''}`}>
+      <div className="metric-card-body">
+        <div className="metric-card-main">
+          <span className="metric-label">{label}</span>
+          <div className={`metric-value ${pending ? 'pending' : ''} ${compactValue ? 'compact' : ''}`}>{value}</div>
+          <div className="metric-detail">
+            {pending && <span className="pending-dot" />}
+            <span>{detail}</span>
+          </div>
+        </div>
+        <div className={`metric-icon ${tone}`} aria-hidden="true">
+          {icon}
+        </div>
       </div>
     </div>
   );

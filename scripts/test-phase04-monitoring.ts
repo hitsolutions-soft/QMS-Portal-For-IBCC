@@ -17,6 +17,9 @@ import { execSync } from 'node:child_process';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { assertRemoteTestingAllowed } from './lib/remoteTestGuard.ts';
+
+assertRemoteTestingAllowed('test-phase04-monitoring', { writes: false });
 
 interface TestResult {
   suite: string;
@@ -41,7 +44,7 @@ function runRemoteSql(sql: string): any[] {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       writeFileSync(tempPath, sql, 'utf8');
-      const stdout = execSync(`npx supabase db query --remote --yes -f "${tempPath}"`, {
+      const stdout = execSync(`npx supabase db query --remote --read-only -f "${tempPath}"`, {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });

@@ -33,7 +33,11 @@ export async function loadPortalAccess(userId: string): Promise<PortalAccess> {
   if (!supabase) throw new Error('Supabase is not configured.');
 
   const [branchResult, roleResult, membershipResult] = await Promise.all([
-    supabase.from('branches').select('id, code, name, status, timezone, qr_tracking_enabled, created_at, updated_at').order('name'),
+    supabase
+      .from('branches')
+      .select('id, code, name, status, timezone, qr_tracking_enabled, created_at, updated_at')
+      .neq('status', 'inactive')
+      .order('name'),
     supabase.from('global_user_roles').select('role').eq('user_id', userId),
     supabase
       .from('branch_memberships')
@@ -268,6 +272,7 @@ export async function loadExecutiveMetrics(
     waiting_tickets: 0,
     serving_tickets: 0,
     held_tickets: 0,
+    stale_unresolved_tickets: 0,
     active_counters: 0,
     offline_counters: 0,
     completed_today: 0,
@@ -282,7 +287,9 @@ export async function loadBranchMonitoringCards(): Promise<BranchMonitoringCard[
 
   const { data, error } = await supabase.rpc('get_branch_monitoring_cards');
   if (error) throw error;
-  return (data ?? []) as BranchMonitoringCard[];
+  return ((data ?? []) as BranchMonitoringCard[]).filter(
+    (card) => card.branch_status !== 'inactive'
+  );
 }
 
 export async function loadDepartmentMonitoring(
@@ -369,6 +376,10 @@ export async function loadBranchInstallations(branchId?: string): Promise<Branch
 export async function loadRecentOperationalEvents(options?: {
   limit?: number;
   branchId?: string;
+  /** Inclusive ISO lower bound on occurred_at (e.g. Karachi day start). */
+  occurredFrom?: string;
+  /** Exclusive ISO upper bound on occurred_at (e.g. next Karachi day start). */
+  occurredBefore?: string;
 }): Promise<TicketAuditEvent[]> {
   if (!supabase) throw new Error('Supabase is not configured.');
 
@@ -380,6 +391,12 @@ export async function loadRecentOperationalEvents(options?: {
 
   if (options?.branchId) {
     query = query.eq('branch_id', options.branchId);
+  }
+  if (options?.occurredFrom) {
+    query = query.gte('occurred_at', options.occurredFrom);
+  }
+  if (options?.occurredBefore) {
+    query = query.lt('occurred_at', options.occurredBefore);
   }
 
   const { data, error } = await query;
@@ -657,13 +674,17 @@ export async function loadFeedbackList(options?: {
     branch_code: r.branch_code || 'BRANCH',
     department_id: r.department_id,
     department_name: r.department_name || 'General Service',
-    ticket_number: r.ticket_number || 'T-000',
-    rating: Number(r.rating || 5),
+    ticket_number: r.ticket_number || null,
+    rating: r.rating !== null && r.rating !== undefined ? Number(r.rating) : null,
     categories: Array.isArray(r.categories) ? r.categories : (r.category ? [r.category] : ['overall_experience']),
     comments: r.comments || r.comment || null,
     comment: r.comments || r.comment || null,
     channel: r.channel || r.client_platform || 'mobile_qr',
     client_platform: r.client_platform || r.channel || 'mobile_qr',
+    questionnaire_code: r.questionnaire_code || null,
+    language: r.language || null,
+    overall_score: r.overall_score !== null && r.overall_score !== undefined ? Number(r.overall_score) : null,
+    is_complaint: Boolean(r.is_complaint),
     submitted_at: r.submitted_at || new Date().toISOString(),
     total_records: totalCount,
   }));
@@ -725,7 +746,7 @@ export async function fetchPublicQueueStatus(token: string): Promise<PublicQueue
     };
   }
 
-  // First try Edge Function
+  // Invoke rate-limited Edge Function exclusively (direct PostgREST RPC fallback removed per C-1)
   try {
     const { data, error } = await supabase.functions.invoke('public-queue-track', {
       body: { token: trimmed },
@@ -746,6 +767,7 @@ export async function fetchPublicQueueStatus(token: string): Promise<PublicQueue
         counter_name: d.counter_name ?? null,
         current_serving_ticket: d.currently_serving_ticket || d.current_serving_ticket || null,
         currently_serving_ticket: d.currently_serving_ticket || d.current_serving_ticket || null,
+        upcoming_tickets: Array.isArray(d.upcoming_tickets) ? d.upcoming_tickets : [],
         queue_position: d.queue_position ?? null,
         waiting_ahead: d.waiting_ahead ?? null,
         waiting_count: d.waiting_count ?? d.waiting_ahead ?? null,
@@ -753,6 +775,9 @@ export async function fetchPublicQueueStatus(token: string): Promise<PublicQueue
         served_at: d.served_at || null,
         completed_at: d.completed_at || null,
         last_updated_at: d.last_updated_at || null,
+        last_sync_at: d.last_sync_at || null,
+        branch_is_connected: typeof d.branch_is_connected === 'boolean' ? d.branch_is_connected : undefined,
+        qr_tracking_enabled: typeof d.qr_tracking_enabled === 'boolean' ? d.qr_tracking_enabled : undefined,
         estimated_wait_minutes: d.estimated_wait_minutes ?? null,
         feedback_submitted: Boolean(d.feedback_submitted),
         is_cloud_cached: Boolean(d.is_cloud_cached),
@@ -760,17 +785,8 @@ export async function fetchPublicQueueStatus(token: string): Promise<PublicQueue
         error: d.error || null,
       };
     }
-  } catch (err) {
-    console.warn('Edge function invoke fallback to direct RPC probe:', err);
-  }
 
-  // Direct RPC fallback with client-side SHA-256 hash
-  const hash = await sha256Hex(trimmed);
-  const { data, error } = await supabase.rpc('public_track_ticket_by_token', {
-    p_token_hash: hash,
-  });
-
-  if (error) {
+    const errMsg = error?.message || (data as Record<string, unknown> | null)?.error || 'Failed to retrieve queue tracking information';
     return {
       found: false,
       valid: false,
@@ -795,45 +811,44 @@ export async function fetchPublicQueueStatus(token: string): Promise<PublicQueue
       estimated_wait_minutes: null,
       feedback_submitted: false,
       is_cloud_cached: false,
-      message: error.message || 'Failed to retrieve queue tracking information',
-      error: error.message,
+      message: String(errMsg),
+      error: String(errMsg),
+    };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Unable to reach queue tracking service';
+    return {
+      found: false,
+      valid: false,
+      ticket_number: null,
+      branch_name: null,
+      branch_code: null,
+      city: null,
+      department_name: null,
+      department_code: null,
+      status: null,
+      counter_number: null,
+      counter_name: null,
+      current_serving_ticket: null,
+      currently_serving_ticket: null,
+      queue_position: null,
+      waiting_ahead: null,
+      waiting_count: null,
+      called_at: null,
+      served_at: null,
+      completed_at: null,
+      last_updated_at: null,
+      estimated_wait_minutes: null,
+      feedback_submitted: false,
+      is_cloud_cached: false,
+      message: errMsg,
+      error: errMsg,
     };
   }
-
-  const row = Array.isArray(data) ? data[0] : data;
-  const isFound = Boolean(row?.found ?? row?.valid);
-
-  return {
-    found: isFound,
-    valid: isFound,
-    ticket_number: row?.ticket_number || null,
-    branch_name: row?.branch_name || null,
-    branch_code: row?.branch_code || null,
-    city: row?.city || null,
-    department_name: row?.department_name || null,
-    department_code: row?.department_code || null,
-    status: row?.status || null,
-    counter_number: row?.counter_number ?? null,
-    counter_name: row?.counter_name ?? null,
-    current_serving_ticket: row?.currently_serving_ticket || row?.current_serving_ticket || null,
-    currently_serving_ticket: row?.currently_serving_ticket || row?.current_serving_ticket || null,
-    queue_position: row?.queue_position ?? null,
-    waiting_ahead: row?.waiting_ahead ?? null,
-    waiting_count: row?.waiting_count ?? row?.waiting_ahead ?? null,
-    called_at: row?.called_at || null,
-    served_at: row?.served_at || null,
-    completed_at: row?.completed_at || null,
-    last_updated_at: row?.last_updated_at || null,
-    estimated_wait_minutes: row?.estimated_wait_minutes ?? null,
-    feedback_submitted: Boolean(row?.feedback_submitted),
-    is_cloud_cached: Boolean(row?.is_cloud_cached),
-    message: row?.error || row?.message || (isFound ? null : 'Invalid or expired tracking token'),
-    error: row?.error || null,
-  };
 }
 
 /**
  * Public endpoint to submit citizen feedback linked to a tracking token.
+ * Routes strictly through the rate-limited `public-feedback-submit` Edge Function (C-1).
  */
 export async function submitPublicFeedback(payload: {
   token: string;
@@ -846,7 +861,6 @@ export async function submitPublicFeedback(payload: {
 
   const category = payload.category || 'overall_experience';
 
-  // Try Edge Function first
   try {
     const { data, error } = await supabase.functions.invoke('public-feedback-submit', {
       body: {
@@ -865,30 +879,17 @@ export async function submitPublicFeedback(payload: {
         feedback_id: data.feedback_id,
       };
     }
+
+    return {
+      success: false,
+      message: error?.message || (data as Record<string, unknown> | null)?.error?.toString() || 'Feedback submission failed',
+    };
   } catch (err) {
-    console.warn('Edge function feedback invoke fallback to RPC:', err);
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : 'Unable to submit feedback right now',
+    };
   }
-
-  // Fallback to direct RPC
-  const hash = await sha256Hex(payload.token);
-  const { data, error } = await supabase.rpc('public_submit_ticket_feedback', {
-    p_token_hash: hash,
-    p_rating: payload.rating,
-    p_categories: [category],
-    p_comments: payload.comment || null,
-    p_channel: payload.clientPlatform === 'branch_kiosk' ? 'dispenser_kiosk' : 'mobile_qr',
-  });
-
-  if (error) {
-    return { success: false, message: error.message || 'Feedback submission failed' };
-  }
-
-  const row = Array.isArray(data) ? data[0] : data;
-  return {
-    success: Boolean(row?.success),
-    message: row?.message || row?.error || (row?.success ? 'Feedback recorded successfully' : 'Submission failed'),
-    feedback_id: row?.feedback_id,
-  };
 }
 
 // ============================================================================
@@ -989,6 +990,19 @@ export async function adminRotateInstallationKey(
   return data as BranchInstallation;
 }
 
+export async function adminSuspendBranchInstallation(
+  installationId: string,
+  reason: string = 'Suspended by administrator'
+): Promise<BranchInstallation> {
+  if (!supabase) throw new Error('Supabase is not configured.');
+  const { data, error } = await supabase.rpc('admin_suspend_branch_installation', {
+    p_installation_id: installationId,
+    p_reason: reason,
+  });
+  if (error) throw error;
+  return data as BranchInstallation;
+}
+
 export async function adminRevokeBranchInstallation(
   installationId: string,
   reason: string
@@ -1003,12 +1017,21 @@ export async function adminRevokeBranchInstallation(
 }
 
 export async function adminReactivateBranchInstallation(
-  installationId: string
+  installationId: string,
+  reason?: string,
+  newRawApiKey?: string
 ): Promise<BranchInstallation> {
   if (!supabase) throw new Error('Supabase is not configured.');
-  const { data, error } = await supabase.rpc('admin_reactivate_branch_installation', {
+  const params: Record<string, unknown> = {
     p_installation_id: installationId,
-  });
+  };
+  if (reason && reason.trim()) {
+    params.p_reason = reason.trim();
+  }
+  if (newRawApiKey && newRawApiKey.trim()) {
+    params.p_new_raw_api_key = newRawApiKey.trim();
+  }
+  const { data, error } = await supabase.rpc('admin_reactivate_branch_installation', params);
   if (error) throw error;
   return data as BranchInstallation;
 }

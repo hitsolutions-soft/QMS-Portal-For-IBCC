@@ -118,7 +118,7 @@ export function AuditDetailModal({ isOpen, onClose, log, branches }: AuditDetail
         <div className="immutability-seal">
           <ShieldCheck size={16} />
           <span>
-            This record is protected by PostgreSQL append-only triggers. Mutations and deletions are rejected by the database engine.
+            This audit record is read-only and cannot be modified or deleted.
           </span>
         </div>
       </div>

@@ -17,50 +17,15 @@ export function Badge({
   dot = false,
   size = 'md',
 }: BadgeProps) {
-  // Light-theme refined enterprise badge color schemes with high contrast text
+  // Theme-aware badge colours: the CSS custom properties switch with <html data-theme>.
   const variantStyles: Record<BadgeVariant, { color: string; bg: string; border: string; dot: string }> = {
-    green: {
-      color: '#047857', // emerald-700
-      bg: '#ecfdf5',    // emerald-50
-      border: '#a7f3d0', // emerald-200
-      dot: '#10b981',   // emerald-500
-    },
-    blue: {
-      color: '#0369a1', // sky-700
-      bg: '#f0f9ff',    // sky-50
-      border: '#bae6fd', // sky-200
-      dot: '#0284c7',   // sky-600
-    },
-    amber: {
-      color: '#b45309', // amber-700
-      bg: '#fffbeb',    // amber-50
-      border: '#fde68a', // amber-200
-      dot: '#f59e0b',   // amber-500
-    },
-    red: {
-      color: '#b91c1c', // red-700
-      bg: '#fef2f2',    // red-50
-      border: '#fecaca', // red-200
-      dot: '#ef4444',   // red-500
-    },
-    gray: {
-      color: '#475569', // slate-600
-      bg: '#f1f5f9',    // slate-100
-      border: '#cbd5e1', // slate-300
-      dot: '#64748b',   // slate-500
-    },
-    violet: {
-      color: '#6d28d9', // violet-700
-      bg: '#f5f3ff',    // violet-50
-      border: '#ddd6fe', // violet-200
-      dot: '#8b5cf6',   // violet-500
-    },
-    teal: {
-      color: '#0f766e', // teal-700
-      bg: '#f0fdfa',    // teal-50
-      border: '#99f6e4', // teal-200
-      dot: '#14b8a6',   // teal-500
-    },
+    green: { color: 'var(--green-text)', bg: 'var(--green-bg)', border: 'var(--green-border)', dot: 'var(--green-dot)' },
+    blue: { color: 'var(--accent-hover)', bg: 'var(--accent-soft)', border: 'var(--accent-border)', dot: 'var(--accent-primary)' },
+    amber: { color: 'var(--amber-text)', bg: 'var(--amber-bg)', border: 'var(--amber-border)', dot: 'var(--amber-dot)' },
+    red: { color: 'var(--red-text)', bg: 'var(--red-bg)', border: 'var(--red-border)', dot: 'var(--red-dot)' },
+    gray: { color: 'var(--text-slate)', bg: 'var(--bg-subtle)', border: 'var(--border-medium)', dot: 'var(--text-muted)' },
+    violet: { color: 'var(--violet-text)', bg: 'var(--violet-bg)', border: 'var(--violet-border)', dot: '#8b5cf6' },
+    teal: { color: 'var(--teal-primary)', bg: 'var(--teal-light)', border: 'var(--teal-border)', dot: '#14b8a6' },
   };
 
   const style = variantStyles[variant] || variantStyles.blue;

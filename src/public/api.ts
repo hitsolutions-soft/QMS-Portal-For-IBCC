@@ -1,5 +1,6 @@
 import type {
   ActiveBranchOption,
+  ActiveBranchesResult,
   FeedbackAnswerInput,
   FeedbackConfigResponse,
   FeedbackSubmitResponse,
@@ -8,11 +9,44 @@ import type {
   TicketValidationResponse,
 } from './types';
 
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
+const MANUAL_TICKET_NUMBER_REGEX = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,29}$/;
+
+export function isValidPublicTicketNumber(ticketNumber: string): boolean {
+  const clean = ticketNumber.trim();
+  return clean.length > 0 && clean.length <= 30 && MANUAL_TICKET_NUMBER_REGEX.test(clean);
+}
+
+/**
+ * Normalize public branch discovery records to strictly `{ branch_code, branch_name }`.
+ * Never exposes internal UUIDs or synchronization connection status to applicants.
+ */
+export function sanitizePublicBranches(raw: unknown): ActiveBranchOption[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const normalized: ActiveBranchOption[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const code = typeof rec.branch_code === 'string' ? rec.branch_code.trim() : '';
+    const name = typeof rec.branch_name === 'string' ? rec.branch_name.trim() : '';
+    if (!code || !name || seen.has(code.toUpperCase())) continue;
+    seen.add(code.toUpperCase());
+    normalized.push({ branch_code: code, branch_name: name });
+  }
+  return normalized;
+}
+
+const supabaseUrl = (
+  import.meta.env ? (import.meta.env.VITE_SUPABASE_URL ?? '') : ''
+)
+  .trim()
+  .replace(/\/+$/, '');
 const supabasePublicKey = (
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  import.meta.env.VITE_SUPABASE_ANON_KEY ||
-  ''
+  import.meta.env
+    ? import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      import.meta.env.VITE_SUPABASE_ANON_KEY ||
+      ''
+    : ''
 ).trim();
 
 export const isPublicApiConfigured = Boolean(
@@ -34,6 +68,11 @@ function normalizeQueueStatus(raw: Record<string, unknown>): PublicQueueStatus {
 
   return {
     found,
+    lookup_mode:
+      raw.lookup_mode === 'manual' || raw.lookup_mode === 'token'
+        ? raw.lookup_mode
+        : null,
+    code: typeof raw.code === 'string' ? raw.code : null,
     ticket_number: typeof raw.ticket_number === 'string' ? raw.ticket_number : null,
     status: typeof raw.status === 'string' ? raw.status : null,
     priority: typeof raw.priority === 'string' ? raw.priority : null,
@@ -116,23 +155,101 @@ export async function fetchPublicQueueTracking(token: string): Promise<PublicQue
 }
 
 /**
- * Load active branches (public branch_code & branch_name only — zero internal UUIDs)
- * strictly via the rate-limited `public-feedback-config` Edge Function.
+ * Manual queue lookup by ticket/queue number and selected branch strictly via
+ * the rate-limited `public-queue-track` Edge Function.
+ * Enforces strict branch isolation server-side (never exposes another branch's ticket).
  */
-export async function fetchActiveBranches(): Promise<ActiveBranchOption[]> {
-  if (!isPublicApiConfigured) return [];
+export async function fetchPublicQueueTrackingByNumber(
+  branchRef: string,
+  ticketNumber: string,
+): Promise<PublicQueueStatus> {
+  const cleanTicket = ticketNumber.trim();
+  const cleanBranch = branchRef.trim();
+
+  if (!isValidPublicTicketNumber(cleanTicket)) {
+    return normalizeQueueStatus({
+      found: false,
+      code: 'INVALID_TICKET_NUMBER',
+      error: 'Please enter a valid ticket or queue number.',
+    });
+  }
+  if (!isPublicApiConfigured) {
+    return normalizeQueueStatus({ found: false, error: 'Public tracking service is not configured.' });
+  }
+
+  try {
+    const res = await fetch(`${supabaseUrl}/functions/v1/public-queue-track`, {
+      method: 'POST',
+      headers: buildPublicHeaders(),
+      body: JSON.stringify({
+        branch: cleanBranch || undefined,
+        ticket_number: cleanTicket.toUpperCase(),
+      }),
+    });
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (res.status === 429) {
+      return normalizeQueueStatus({
+        found: false,
+        error: typeof data?.error === 'string' ? data.error : 'Too many requests. Please wait a moment.',
+      });
+    }
+    if (data && typeof data.found === 'boolean') {
+      return normalizeQueueStatus({ ...data, lookup_mode: 'manual' });
+    }
+    return normalizeQueueStatus({
+      found: false,
+      error:
+        typeof data?.error === 'string'
+          ? data.error
+          : 'Queue tracking service is temporarily unavailable.',
+    });
+  } catch {
+    return normalizeQueueStatus({
+      found: false,
+      error: 'Unable to reach queue tracking service. Check your connection and try again.',
+    });
+  }
+}
+
+/**
+ * Load all registered/activated branches dynamically (public branch_code & branch_name only —
+ * zero internal UUIDs, zero online/offline status) strictly via `public-feedback-config`.
+ */
+export async function fetchActiveBranchesResult(): Promise<ActiveBranchesResult> {
+  if (!isPublicApiConfigured) {
+    return { branches: [], error: 'Public service endpoints are not configured.' };
+  }
 
   try {
     const res = await fetch(`${supabaseUrl}/functions/v1/public-feedback-config`, {
       method: 'GET',
       headers: buildPublicHeaders(),
     });
-    if (!res.ok) return [];
     const data = (await res.json().catch(() => null)) as FeedbackConfigResponse | null;
-    return Array.isArray(data?.branches) ? data.branches : [];
+    if (res.status === 429) {
+      return {
+        branches: [],
+        error: typeof data?.error === 'string' ? data.error : 'Too many requests. Please wait a moment.',
+      };
+    }
+    if (!res.ok) {
+      return {
+        branches: [],
+        error: typeof data?.error === 'string' ? data.error : 'Unable to load available branches right now.',
+      };
+    }
+    return { branches: sanitizePublicBranches(data?.branches) };
   } catch {
-    return [];
+    return {
+      branches: [],
+      error: 'Unable to load available branches right now. Please check your connection and try again.',
+    };
   }
+}
+
+export async function fetchActiveBranches(): Promise<ActiveBranchOption[]> {
+  const result = await fetchActiveBranchesResult();
+  return result.branches;
 }
 
 /**
@@ -169,7 +286,7 @@ export async function fetchBranchFeedbackConfig(
     if (data && (typeof data.found === 'boolean' || Array.isArray(data.branches))) {
       return {
         ...data,
-        branches: Array.isArray(data.branches) ? data.branches : [],
+        branches: sanitizePublicBranches(data.branches),
       };
     }
     return {
@@ -224,7 +341,7 @@ export async function resolveFeedbackToken(
     if (data && (typeof data.found === 'boolean' || Array.isArray(data.branches))) {
       return {
         ...data,
-        branches: Array.isArray(data.branches) ? data.branches : [],
+        branches: sanitizePublicBranches(data.branches),
       };
     }
     return {

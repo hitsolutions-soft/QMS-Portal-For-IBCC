@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import {
-  fetchActiveBranches,
+  fetchActiveBranchesResult,
   fetchBranchFeedbackConfig,
   resolveFeedbackToken,
   submitBranchPublicFeedback,
@@ -132,11 +132,15 @@ export function PublicFeedbackPage({
             setFormError(cfg.error);
           }
         } else {
-          const list = await fetchActiveBranches();
+          const res = await fetchActiveBranchesResult();
           if (!active) return;
-          setBranches(list);
-          if (list.length === 1) {
-            setSelectedBranchCode(list[0].branch_code);
+          setBranches(res.branches);
+          if (res.error) {
+            setFormError(res.error);
+          } else if (res.branches.length === 0) {
+            setFormError(t.noBranchesError);
+          } else if (res.branches.length === 1) {
+            setSelectedBranchCode(res.branches[0].branch_code);
           }
         }
       } catch {
@@ -150,7 +154,7 @@ export function PublicFeedbackPage({
     return () => {
       active = false;
     };
-  }, [initialToken, initialBranchRef, initialQuestionnaireCode]);
+  }, [initialToken, initialBranchRef, initialQuestionnaireCode, t.noBranchesError]);
 
   // 2. Load branch questionnaire when selectedBranchCode changes (skipping already-loaded initial config)
   useEffect(() => {
@@ -601,6 +605,13 @@ export function PublicFeedbackPage({
             <RefreshCw size={20} className="pub-spin pub-accent-icon" />
             <p>{t.loadingQuestionnaire}</p>
           </section>
+        )}
+
+        {formError && (!selectedBranchCode || loadingQuestionnaire || !questionnaire) && (
+          <div className="pub-form-error" role="alert">
+            <AlertTriangle size={16} />
+            <span>{formError}</span>
+          </div>
         )}
 
         {selectedBranchCode && !loadingQuestionnaire && questionnaire && (
