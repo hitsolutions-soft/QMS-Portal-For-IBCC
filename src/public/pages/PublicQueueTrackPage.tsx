@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -20,6 +20,7 @@ import {
   fetchPublicQueueTracking,
   fetchPublicQueueTrackingByNumber,
   isValidPublicTicketNumber,
+  NETWORK_ERROR_CODE,
 } from '../api';
 import { PUBLIC_DICT } from '../i18n';
 import type { ActiveBranchOption, PublicLang, PublicQueueStatus } from '../types';
@@ -35,6 +36,8 @@ interface PublicQueueTrackPageProps {
 }
 
 const POLL_INTERVAL_MS = 8_000;
+/** Slower polling while the connection is failing, so weak networks are not flooded. */
+const RETRY_POLL_INTERVAL_MS = 20_000;
 const TERMINAL_STATUSES = new Set(['completed', 'cancelled', 'cleared']);
 
 export function PublicQueueTrackPage({
@@ -60,6 +63,8 @@ export function PublicQueueTrackPage({
   const [data, setData] = useState<PublicQueueStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
+  const [connectionLost, setConnectionLost] = useState(false);
+  const requestInFlight = useRef(false);
   const [tabVisible, setTabVisible] = useState(
     typeof document === 'undefined' ? true : document.visibilityState === 'visible',
   );
@@ -107,21 +112,30 @@ export function PublicQueueTrackPage({
     };
   }, [token, manualBranchRef, t.noBranchesError]);
 
+  // A failed connection keeps the last ticket on screen (with a notice) instead of an error page.
+  const applyResult = useCallback((result: PublicQueueStatus) => {
+    const offline = result.code === NETWORK_ERROR_CODE;
+    setConnectionLost(offline);
+    setData((prev) => (offline && prev?.found ? prev : result));
+    if (!offline) setLastRefreshed(new Date());
+  }, []);
+
   const loadByToken = useCallback(async (tok: string, silent = false) => {
     const clean = tok.trim();
     if (!clean) {
       setData(null);
       return;
     }
+    if (silent && requestInFlight.current) return;
+    requestInFlight.current = true;
     if (!silent) setLoading(true);
     try {
-      const result = await fetchPublicQueueTracking(clean);
-      setData(result);
-      setLastRefreshed(new Date());
+      applyResult(await fetchPublicQueueTracking(clean));
     } finally {
+      requestInFlight.current = false;
       if (!silent) setLoading(false);
     }
-  }, []);
+  }, [applyResult]);
 
   const loadByNumber = useCallback(
     async (branchRef: string, ticketNum: string, silent = false) => {
@@ -130,16 +144,17 @@ export function PublicQueueTrackPage({
         setData(null);
         return;
       }
+      if (silent && requestInFlight.current) return;
+      requestInFlight.current = true;
       if (!silent) setLoading(true);
       try {
-        const result = await fetchPublicQueueTrackingByNumber(branchRef, cleanTicket);
-        setData(result);
-        setLastRefreshed(new Date());
+        applyResult(await fetchPublicQueueTrackingByNumber(branchRef, cleanTicket));
       } finally {
+        requestInFlight.current = false;
         if (!silent) setLoading(false);
       }
     },
-    [],
+    [applyResult],
   );
 
   useEffect(() => {
@@ -183,10 +198,18 @@ export function PublicQueueTrackPage({
 
     const timer = window.setInterval(() => {
       refreshActiveTicket(true);
-    }, POLL_INTERVAL_MS);
+    }, connectionLost ? RETRY_POLL_INTERVAL_MS : POLL_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
-  }, [isResultView, data?.found, data?.status, tabVisible, refreshActiveTicket]);
+  }, [isResultView, data?.found, data?.status, tabVisible, connectionLost, refreshActiveTicket]);
+
+  // Refresh as soon as the phone gets its connection back
+  useEffect(() => {
+    if (!isResultView) return;
+    const handleOnline = () => refreshActiveTicket(true);
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [isResultView, refreshActiveTicket]);
 
   function handleManualSubmit(e: FormEvent) {
     e.preventDefault();
@@ -458,14 +481,21 @@ export function PublicQueueTrackPage({
         <div className="pub-ticket-stack">
           <section className="pub-card pub-ticket-hero">
             <div className="pub-live-bar">
-              <span className={`pub-live-pill ${isTerminal ? 'pub-live-pill-done' : ''}`}>
-                {!isTerminal && <span className="pub-pulse-dot" />}
-                {isTerminal
-                  ? t.finalStateNotice
-                  : tabVisible
-                    ? t.liveUpdating
-                    : t.pausedHidden}
-              </span>
+              {connectionLost ? (
+                <span className="pub-live-pill pub-live-pill-warn" role="status">
+                  <span className="pub-pulse-dot pub-pulse-dot-warn" />
+                  {t.connectionRetrying}
+                </span>
+              ) : (
+                <span className={`pub-live-pill ${isTerminal ? 'pub-live-pill-done' : ''}`}>
+                  {!isTerminal && <span className="pub-pulse-dot" />}
+                  {isTerminal
+                    ? t.finalStateNotice
+                    : tabVisible
+                      ? t.liveUpdating
+                      : t.pausedHidden}
+                </span>
+              )}
 
               <button
                 type="button"
@@ -478,7 +508,11 @@ export function PublicQueueTrackPage({
               </button>
             </div>
 
-            <div className="pub-ticket-focal">
+            <div
+              className={`pub-ticket-focal ${
+                data.status === 'called' || data.status === 'serving' ? 'pub-ticket-called' : ''
+              }`}
+            >
               <span className="pub-ticket-eyebrow">{t.yourTicket}</span>
               <div className="pub-ticket-number">{data.ticket_number || '—'}</div>
               <div className={`pub-status-pill ${getStatusTone(data.status)}`}>

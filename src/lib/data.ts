@@ -231,21 +231,48 @@ export async function manageGlobalRole(
   if (error) throw error;
 }
 
-export async function inviteUser(payload: {
+export type NewUserAccess =
+  | { type: 'global'; role: 'head_office_admin' | 'head_office_auditor' }
+  | { type: 'branch'; branch_id: string; role: 'branch_manager' | 'branch_operator' };
+
+async function invokeManageUser(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (!supabase) throw new Error('Supabase is not configured.');
+  const { data, error } = await supabase.functions.invoke('admin-manage-user', { body });
+  if (error) {
+    // Surface the server's own message (e.g. "An account with this email already exists.").
+    const context = (error as { context?: Response }).context;
+    const payload = context && typeof context.json === 'function' ? await context.json().catch(() => null) : null;
+    throw new Error(payload?.error || error.message || 'The request could not be completed.');
+  }
+  return (data ?? {}) as Record<string, unknown>;
+}
+
+export async function createPortalUser(payload: {
   email: string;
   display_name: string;
-  access:
-    | { type: 'global'; role: 'head_office_admin' | 'head_office_auditor' }
-    | { type: 'branch'; branch_id: string; role: 'branch_manager' | 'branch_operator' };
-}): Promise<{ user_id?: string; success: boolean }> {
+  password: string;
+  must_change_password: boolean;
+  access: NewUserAccess;
+}): Promise<string> {
+  const data = await invokeManageUser({ action: 'create', ...payload });
+  return String(data.user_id ?? '');
+}
+
+export async function adminSetUserPassword(userId: string, password: string, mustChangePassword: boolean): Promise<void> {
+  await invokeManageUser({ action: 'set_password', user_id: userId, password, must_change_password: mustChangePassword });
+}
+
+export async function deletePortalUser(userId: string): Promise<void> {
+  await invokeManageUser({ action: 'delete', user_id: userId });
+}
+
+/** Self-service password change; confirms the current password first. */
+export async function changeOwnPassword(email: string, currentPassword: string, newPassword: string): Promise<void> {
   if (!supabase) throw new Error('Supabase is not configured.');
-
-  const { data, error } = await supabase.functions.invoke('admin-invite-user', {
-    body: payload,
-  });
-
-  if (error) throw error;
-  return data as { user_id?: string; success: boolean };
+  const { error: verifyError } = await supabase.auth.signInWithPassword({ email, password: currentPassword });
+  if (verifyError) throw new Error('The current password is incorrect.');
+  const { error } = await supabase.auth.updateUser({ password: newPassword, data: { must_change_password: false } });
+  if (error) throw new Error(error.message || 'The password could not be changed.');
 }
 
 // ============================================================================

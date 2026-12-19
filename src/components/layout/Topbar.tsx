@@ -1,6 +1,6 @@
 import {
   Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, ChevronRight, Building2,
-  Moon, Sun, Maximize2, Minimize2,
+  Moon, Sun, Maximize2, Minimize2, KeyRound,
 } from 'lucide-react';
 import type { Branch, PageId } from '../../lib/types';
 import type { Theme } from '../../lib/theme';
@@ -22,6 +22,7 @@ interface TopbarProps {
   refreshing: boolean;
   displayName: string;
   primaryRole: string;
+  onOpenAccount: () => void;
 }
 
 const pageTitles: Record<PageId, { label: string; section: string }> = {
@@ -29,6 +30,7 @@ const pageTitles: Record<PageId, { label: string; section: string }> = {
   branches: { label: 'Branches', section: 'Dashboards & Reports' },
   reports: { label: 'Reports', section: 'Dashboards & Reports' },
   analytics: { label: 'Analytics', section: 'Dashboards & Reports' },
+  feedback: { label: 'Feedback', section: 'Dashboards & Reports' },
   users: { label: 'User Management', section: 'Administration' },
   settings: { label: 'Settings', section: 'Administration' },
   audit: { label: 'System Logs', section: 'Administration' },
@@ -59,6 +61,7 @@ export function Topbar({
   refreshing,
   displayName,
   primaryRole,
+  onOpenAccount,
 }: TopbarProps) {
   const current = pageTitles[activePage] || { label: 'Portal', section: 'QMS' };
   const nextThemeLabel = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
@@ -154,7 +157,13 @@ export function Topbar({
 
         <div className="topbar-divider" />
 
-        <div className="topbar-account" title={`${displayName} (${primaryRole})`}>
+        <button
+          type="button"
+          className="topbar-account"
+          onClick={onOpenAccount}
+          title={`${displayName} (${primaryRole}) · Change password`}
+          aria-label={`${displayName}, ${primaryRole}. Change password`}
+        >
           <div className="avatar avatar-small" aria-hidden="true">
             {getInitials(displayName)}
           </div>
@@ -162,7 +171,8 @@ export function Topbar({
             <span className="user-name">{displayName}</span>
             <span className="user-role-badge">{primaryRole}</span>
           </div>
-        </div>
+          <KeyRound size={14} className="topbar-account-key" aria-hidden="true" />
+        </button>
       </div>
     </header>
   );

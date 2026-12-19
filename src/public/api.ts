@@ -49,6 +49,9 @@ const supabasePublicKey = (
     : ''
 ).trim();
 
+/** Origin of the public API, used to open the connection early. */
+export const publicApiOrigin = /^https?:\/\//.test(supabaseUrl) ? new URL(supabaseUrl).origin : '';
+
 export const isPublicApiConfigured = Boolean(
   supabaseUrl && supabasePublicKey && !supabaseUrl.includes('YOUR_PROJECT_REF'),
 );
@@ -58,6 +61,37 @@ function buildPublicHeaders(): Record<string, string> {
     'Content-Type': 'application/json',
     apikey: supabasePublicKey,
   };
+}
+
+/** Code given to lookups that failed because the phone could not reach the server. */
+export const NETWORK_ERROR_CODE = 'NETWORK_ERROR';
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * fetch() for slow or unstable mobile connections: gives up after `timeoutMs`
+ * instead of hanging, and retries network failures (not HTTP errors) a few times.
+ * Every public call is safe to repeat; feedback submission carries an idempotency key.
+ */
+async function publicFetch(
+  url: string,
+  init: RequestInit,
+  { timeoutMs = 15_000, retries = 1 }: { timeoutMs?: number; retries?: number } = {},
+): Promise<Response> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (attempt > 0) await sleep(1_200 * attempt);
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      return await fetch(url, { ...init, signal: controller?.signal });
+    } catch (err) {
+      lastError = err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Network request failed');
 }
 
 function toTicketList(value: unknown): string[] {
@@ -136,7 +170,7 @@ export async function fetchPublicQueueTracking(token: string): Promise<PublicQue
   }
 
   try {
-    const res = await fetch(`${supabaseUrl}/functions/v1/public-queue-track`, {
+    const res = await publicFetch(`${supabaseUrl}/functions/v1/public-queue-track`, {
       method: 'POST',
       headers: buildPublicHeaders(),
       body: JSON.stringify({ token: trimmed }),
@@ -158,6 +192,7 @@ export async function fetchPublicQueueTracking(token: string): Promise<PublicQue
   } catch {
     return normalizeQueueStatus({
       found: false,
+      code: NETWORK_ERROR_CODE,
       error: 'Unable to reach queue tracking service. Check your connection and try again.',
     });
   }
@@ -187,7 +222,7 @@ export async function fetchPublicQueueTrackingByNumber(
   }
 
   try {
-    const res = await fetch(`${supabaseUrl}/functions/v1/public-queue-track`, {
+    const res = await publicFetch(`${supabaseUrl}/functions/v1/public-queue-track`, {
       method: 'POST',
       headers: buildPublicHeaders(),
       body: JSON.stringify({
@@ -215,6 +250,7 @@ export async function fetchPublicQueueTrackingByNumber(
   } catch {
     return normalizeQueueStatus({
       found: false,
+      code: NETWORK_ERROR_CODE,
       error: 'Unable to reach queue tracking service. Check your connection and try again.',
     });
   }
@@ -230,7 +266,7 @@ export async function fetchActiveBranchesResult(): Promise<ActiveBranchesResult>
   }
 
   try {
-    const res = await fetch(`${supabaseUrl}/functions/v1/public-feedback-config`, {
+    const res = await publicFetch(`${supabaseUrl}/functions/v1/public-feedback-config`, {
       method: 'GET',
       headers: buildPublicHeaders(),
     });
@@ -280,7 +316,7 @@ export async function fetchBranchFeedbackConfig(
   }
 
   try {
-    const res = await fetch(`${supabaseUrl}/functions/v1/public-feedback-config?${params.toString()}`, {
+    const res = await publicFetch(`${supabaseUrl}/functions/v1/public-feedback-config?${params.toString()}`, {
       method: 'GET',
       headers: buildPublicHeaders(),
     });
@@ -330,7 +366,7 @@ export async function resolveFeedbackToken(
   }
 
   try {
-    const res = await fetch(`${supabaseUrl}/functions/v1/public-feedback-config`, {
+    const res = await publicFetch(`${supabaseUrl}/functions/v1/public-feedback-config`, {
       method: 'POST',
       headers: buildPublicHeaders(),
       body: JSON.stringify({
@@ -386,7 +422,7 @@ export async function validateBranchQueueNumber(
   }
 
   try {
-    const res = await fetch(`${supabaseUrl}/functions/v1/public-feedback-config`, {
+    const res = await publicFetch(`${supabaseUrl}/functions/v1/public-feedback-config`, {
       method: 'POST',
       headers: buildPublicHeaders(),
       body: JSON.stringify({
@@ -450,11 +486,11 @@ export async function submitBranchPublicFeedback(payload: {
   };
 
   try {
-    const res = await fetch(`${supabaseUrl}/functions/v1/public-feedback-submit`, {
+    const res = await publicFetch(`${supabaseUrl}/functions/v1/public-feedback-submit`, {
       method: 'POST',
       headers: buildPublicHeaders(),
       body: JSON.stringify(body),
-    });
+    }, { timeoutMs: 25_000, retries: 2 });
     const data = (await res.json().catch(() => null)) as FeedbackSubmitResponse | null;
     if (res.status === 429) {
       return {

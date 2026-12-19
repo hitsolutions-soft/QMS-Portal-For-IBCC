@@ -9,6 +9,7 @@ import {
   Key,
   Building2,
   UserCheck,
+  AlertTriangle,
 } from 'lucide-react';
 import type { GlobalRole, PortalRole, PortalUser } from '../lib/types';
 import {
@@ -21,6 +22,23 @@ import { SearchInput } from '../components/common/SearchInput';
 import { EmptyState } from '../components/common/EmptyState';
 import { StatCard } from '../components/common/StatCard';
 import { PageHeader } from '../components/common/PageHeader';
+import { BarList, DonutChart } from '../components/charts/Charts';
+
+const ROLE_ORDER: PortalRole[] = ['super_admin', 'head_office_admin', 'head_office_auditor', 'branch_manager', 'branch_operator'];
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return (name.slice(0, 2) || 'U').toUpperCase();
+}
+
+function formatJoined(iso: string): string {
+  try {
+    return new Date(iso).toLocaleDateString('en-US', { timeZone: 'Asia/Karachi', month: 'short', day: 'numeric', year: 'numeric' });
+  } catch {
+    return '—';
+  }
+}
 
 interface UserManagementProps {
   users: PortalUser[];
@@ -42,14 +60,44 @@ export function UserManagement({
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [sortBy, setSortBy] = useState<'name' | 'recent'>('name');
 
   const stats = useMemo(() => {
     const active = users.filter((u) => u.is_active).length;
     const suspended = users.length - active;
     const globalAdmins = users.filter((u) => u.global_roles.length > 0).length;
     const branchScoped = users.filter((u) => u.branch_memberships.length > 0).length;
-    return { total: users.length, active, suspended, globalAdmins, branchScoped };
+    const byRole = ROLE_ORDER.map((role) => ({
+      role,
+      count: users.filter(
+        (u) => u.is_active && (u.global_roles.includes(role as GlobalRole) || u.branch_memberships.some((m) => m.role === role && m.is_active))
+      ).length,
+    }));
+    const activeSuperAdmins = users.filter((u) => u.is_active && u.global_roles.includes('super_admin')).length;
+    const noRole = users.filter((u) => u.is_active && u.global_roles.length === 0 && !u.branch_memberships.some((m) => m.is_active));
+    const suspendedWithAccess = users.filter(
+      (u) => !u.is_active && (u.global_roles.length > 0 || u.branch_memberships.some((m) => m.is_active))
+    );
+    return { total: users.length, active, suspended, globalAdmins, branchScoped, byRole, activeSuperAdmins, noRole, suspendedWithAccess };
   }, [users]);
+
+  const reviewItems = useMemo(() => {
+    const items: Array<{ id: string; title: string; detail: string; user?: PortalUser }> = [];
+    if (stats.activeSuperAdmins === 1) {
+      items.push({
+        id: 'single-sa',
+        title: 'Only one active Super Admin',
+        detail: 'Assign a second Super Admin so user and security administration is not blocked if this account is unavailable.',
+      });
+    }
+    for (const u of stats.noRole) {
+      items.push({ id: `norole-${u.id}`, title: `${u.display_name} has no role`, detail: 'The account is active but cannot open any portal page. Assign a role or suspend it.', user: u });
+    }
+    for (const u of stats.suspendedWithAccess) {
+      items.push({ id: `susp-${u.id}`, title: `${u.display_name} is suspended but keeps role assignments`, detail: 'Remove the roles so access is not restored by mistake if the account is reactivated.', user: u });
+    }
+    return items;
+  }, [stats]);
 
   const filteredUsers = useMemo(() => {
     return users.filter((u) => {
@@ -72,8 +120,10 @@ export function UserManagement({
             u.branch_memberships.some((m) => m.role === roleFilter);
 
       return matchesSearch && matchesStatus && matchesRole;
-    });
-  }, [users, searchQuery, statusFilter, roleFilter]);
+    }).sort((a, b) =>
+      sortBy === 'recent' ? b.created_at.localeCompare(a.created_at) : a.display_name.localeCompare(b.display_name)
+    );
+  }, [users, searchQuery, statusFilter, roleFilter, sortBy]);
 
   return (
     <div className="module-container">
@@ -84,7 +134,7 @@ export function UserManagement({
         actions={
           isSuperAdmin ? (
             <button type="button" className="btn btn-primary btn-sm" onClick={onOpenInviteUser}>
-              <UserPlus size={14} /> Invite User
+              <UserPlus size={14} /> Add User
             </button>
           ) : undefined
         }
@@ -96,31 +146,99 @@ export function UserManagement({
           label="Total Users"
           value={String(stats.total)}
           detail="Registered portal accounts"
-          icon={<Users size={18} />}
-          tone="blue"
-          accent="blue"
+          icon={<Users size={16} />}
         />
         <StatCard
           label="Active Users"
           value={String(stats.active)}
           detail={stats.suspended > 0 ? `${stats.suspended} suspended` : 'All accounts active'}
-          icon={<UserCheck size={18} />}
-          tone="green"
+          icon={<UserCheck size={16} />}
         />
         <StatCard
           label="Head Office Staff"
           value={String(stats.globalAdmins)}
           detail="Super Admin, Admin & Auditor"
-          icon={<ShieldCheck size={18} />}
-          tone="violet"
+          icon={<ShieldCheck size={16} />}
         />
         <StatCard
           label="Branch Staff"
           value={String(stats.branchScoped)}
           detail="Assigned to specific branches"
-          icon={<Building2 size={18} />}
-          tone="slate"
+          icon={<Building2 size={16} />}
         />
+      </div>
+
+      <div className="viz-grid-3">
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Accounts by Role</h2>
+              <p>Active accounts holding each role</p>
+            </div>
+          </div>
+          <div className="panel-body">
+            <BarList
+              rows={stats.byRole.map((r) => ({ key: r.role, label: roleLabels[r.role], value: r.count }))}
+              onSelect={(role) => {
+                setActiveTab('users');
+                setRoleFilter(role);
+              }}
+            />
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Account Status</h2>
+              <p>Active and suspended portal accounts</p>
+            </div>
+          </div>
+          <div className="panel-body" style={{ justifyContent: 'center' }}>
+            <DonutChart
+              size={120}
+              segments={[
+                { key: 'active', label: 'Active', value: stats.active, color: 'var(--series-3)' },
+                { key: 'suspended', label: 'Suspended', value: stats.suspended, color: 'var(--viz-neutral)' },
+              ]}
+              centerValue={String(stats.total)}
+              centerLabel="accounts"
+              ariaLabel="Active and suspended accounts"
+            />
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Access Review</h2>
+              <p>Recommended clean-up of account access</p>
+            </div>
+          </div>
+          {reviewItems.length === 0 ? (
+            <div className="finding-empty">
+              <CheckCircle2 size={16} />
+              <span>No access issues found. Every active account has a role.</span>
+            </div>
+          ) : (
+            <ul className="check-list">
+              {reviewItems.slice(0, 4).map((item) => (
+                <li key={item.id} className="check-item attention">
+                  <AlertTriangle size={16} />
+                  <div>
+                    <strong>{item.title}</strong>
+                    <p>{item.detail}</p>
+                  </div>
+                  {item.user && (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => onSelectUser(item.user!)}>
+                      Review
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </div>
 
       {/* Tab Navigation Header */}
@@ -179,14 +297,26 @@ export function UserManagement({
                 >
                   <option value="all">All Statuses</option>
                   <option value="active">Active Only</option>
-                  <option value="inactive">Deactivated Only</option>
+                  <option value="inactive">Suspended Only</option>
+                </select>
+              </div>
+
+              <div className="filter-select-wrap">
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as 'name' | 'recent')}
+                  className="toolbar-select"
+                  aria-label="Sort users"
+                >
+                  <option value="name">Sort: Name</option>
+                  <option value="recent">Sort: Recently added</option>
                 </select>
               </div>
             </div>
 
             <div className="toolbar-right">
               <span className="record-count">
-                SHOWING {filteredUsers.length} OF {users.length}
+                {filteredUsers.length} of {users.length} users
               </span>
             </div>
           </div>
@@ -196,7 +326,7 @@ export function UserManagement({
             <div className="panel-heading">
               <div>
                 <h2>Portal Users</h2>
-                <p>Select any user to manage roles, branch assignments, or account status</p>
+                <p>Open a user to change access, reset the password, suspend or delete the account</p>
               </div>
             </div>
 
@@ -214,7 +344,7 @@ export function UserManagement({
                 action={
                   users.length === 0 && isSuperAdmin ? (
                     <button type="button" className="btn btn-primary btn-sm" onClick={onOpenInviteUser}>
-                      <UserPlus size={14} /> Invite First User
+                      <UserPlus size={14} /> Add First User
                     </button>
                   ) : searchQuery || roleFilter !== 'all' || statusFilter !== 'all' ? (
                     <button
@@ -238,20 +368,21 @@ export function UserManagement({
                     <tr>
                       <th>User</th>
                       <th>Status</th>
-                      <th>Head Office Roles</th>
-                      <th>Branch Assignments</th>
+                      <th>Access</th>
+                      <th>Added</th>
                       <th className="col-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filteredUsers.map((user) => {
                       const isSelf = user.id === currentUserId;
+                      const activeMemberships = user.branch_memberships.filter((m) => m.is_active);
                       return (
                         <tr key={user.id} className="clickable-row" onClick={() => onSelectUser(user)}>
                           <td>
-                            <div className="table-branch">
-                              <div className="avatar avatar-small">
-                                {user.display_name.slice(0, 1).toUpperCase()}
+                            <div className="user-cell">
+                              <div className={`user-avatar ${user.is_active ? '' : 'inactive'}`} aria-hidden="true">
+                                {initials(user.display_name || user.email)}
                               </div>
                               <div>
                                 <strong>
@@ -263,37 +394,37 @@ export function UserManagement({
                           </td>
 
                           <td>
-                            <Badge variant={user.is_active ? 'green' : 'red'} dot>
+                            <span className={`status-line ${user.is_active ? 'ok' : ''}`}>
                               {user.is_active ? 'Active' : 'Suspended'}
-                            </Badge>
+                            </span>
                           </td>
 
                           <td>
-                            <div className="tags-cell">
-                              {user.global_roles.length === 0 ? (
-                                <span className="muted-dash">—</span>
+                            <div className="access-chips">
+                              {user.global_roles.length === 0 && activeMemberships.length === 0 ? (
+                                <span className="muted-dash">No role assigned</span>
                               ) : (
-                                user.global_roles.map((gr) => (
-                                  <Badge key={gr} variant={gr === 'super_admin' ? 'violet' : 'blue'}>
-                                    {roleLabels[gr]}
-                                  </Badge>
-                                ))
+                                <>
+                                  {user.global_roles.map((gr) => (
+                                    <Badge key={gr} variant={gr === 'super_admin' ? 'violet' : 'blue'} size="sm">
+                                      {roleLabels[gr]}
+                                    </Badge>
+                                  ))}
+                                  {activeMemberships.slice(0, 3).map((bm) => (
+                                    <Badge key={bm.branch_id} variant="gray" size="sm">
+                                      {`${roleLabels[bm.role]} · ${bm.branch_name || bm.branch_code}`}
+                                    </Badge>
+                                  ))}
+                                  {activeMemberships.length > 3 && (
+                                    <Badge variant="gray" size="sm">{`+${activeMemberships.length - 3} branches`}</Badge>
+                                  )}
+                                </>
                               )}
                             </div>
                           </td>
 
                           <td>
-                            <div className="tags-cell">
-                              {user.branch_memberships.length === 0 ? (
-                                <span className="muted-dash">—</span>
-                              ) : (
-                                user.branch_memberships.map((bm) => (
-                                  <Badge key={bm.branch_id} variant="gray">
-                                    {bm.branch_name || bm.branch_code}: {roleLabels[bm.role]}
-                                  </Badge>
-                                ))
-                              )}
-                            </div>
+                            <span className="sub-id">{formatJoined(user.created_at)}</span>
                           </td>
 
                           <td className="col-right">
@@ -305,7 +436,7 @@ export function UserManagement({
                                 onSelectUser(user);
                               }}
                             >
-                              Manage Access
+                              Manage
                             </button>
                           </td>
                         </tr>
@@ -324,7 +455,7 @@ export function UserManagement({
               <h2>Role Permissions</h2>
               <p>Access and operational capabilities for each portal role</p>
             </div>
-            <span className="record-count">5 ROLES</span>
+            <span className="record-count">5 roles</span>
           </div>
 
           <div className="role-summary-cards">

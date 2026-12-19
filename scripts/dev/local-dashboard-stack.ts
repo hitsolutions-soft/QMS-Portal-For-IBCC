@@ -41,6 +41,8 @@ import {
 } from '../lib/localSupabase.ts';
 import { makeLocalIngestDbClient, serviceRoleRpc } from '../lib/localIngestGateway.ts';
 import { createBranchSyncIngestHandler } from '../../supabase/functions/branch-sync-ingest/handler.ts';
+import { createAdminManageUserHandler, type AdminUserBackend } from '../../supabase/functions/admin-manage-user/handler.ts';
+import { installDenoGlobals, loadDenoFunction } from './denoFunctionLoader.ts';
 
 // ---------------------------------------------------------------------------
 // Local test fixtures (valid only against this shim)
@@ -49,6 +51,9 @@ export const SHIM_PORT = Number(process.env.LOCAL_SHIM_PORT ?? 54399);
 export const VITE_PORT = Number(process.env.LOCAL_VITE_PORT ?? 5199);
 const JWT_SECRET = 'local-dashboard-shim-test-secret-not-for-production';
 const LOCAL_ANON_KEY = 'local-dashboard-shim-anon-key';
+const LOCAL_SERVICE_KEY = 'local-dashboard-shim-service-role-key';
+export const PUBLIC_PORT = Number(process.env.LOCAL_PUBLIC_PORT ?? 5174);
+const PUBLIC_FUNCTIONS = ['public-queue-track', 'public-feedback-config', 'public-feedback-submit'] as const;
 
 export const TEST_USERS = {
   admin: {
@@ -194,6 +199,46 @@ function ingest(pg: EphemeralLocalPostgres, branch: BranchKey, events: unknown[]
 // ---------------------------------------------------------------------------
 // Seed
 // ---------------------------------------------------------------------------
+// Local-only sample citizen feedback (public portal + kiosk) across the last two weeks.
+function seedFeedback(pg: EphemeralLocalPostgres) {
+  type Row = [BranchKey, number, number, string[], string | null, string, boolean?];
+  // [branch, days ago, rating, topics, comment, channel, complaint]
+  const rows: Row[] = [
+    ['LHR', 0, 5, ['staff_behavior'], 'Counter staff were polite and explained the attestation steps clearly.', 'public_web'],
+    ['LHR', 0, 4, ['service_quality'], 'Quick service, only a short wait.', 'public_web'],
+    ['LHR', 1, 2, ['waiting_time'], 'Waited almost an hour; only one counter was open in the morning.', 'public_web'],
+    ['LHR', 1, 5, ['overall_experience'], null, 'dispenser_kiosk'],
+    ['LHR', 2, 4, ['facilities'], 'Waiting hall was clean but needs more seats.', 'public_web'],
+    ['LHR', 3, 5, ['service_quality', 'staff_behavior'], 'Very helpful officer at counter 2. Thank you.', 'public_web'],
+    ['LHR', 4, 1, ['waiting_time', 'staff_behavior'], 'Token number was skipped and nobody guided me. Very disappointing.', 'public_web', true],
+    ['LHR', 5, 4, ['overall_experience'], null, 'dispenser_kiosk'],
+    ['LHR', 6, 3, ['waiting_time'], 'Average experience, the queue display was not updating.', 'public_web'],
+    ['LHR', 8, 5, ['overall_experience'], 'Smooth process from token to collection.', 'public_web'],
+    ['LHR', 10, 4, ['service_quality'], null, 'public_web'],
+    ['LHR', 12, 2, ['facilities'], 'No drinking water available in the waiting area.', 'public_web'],
+    ['KHI', 0, 2, ['waiting_time'], 'Long wait before my number was called.', 'public_web'],
+    ['KHI', 1, 1, ['staff_behavior'], 'Rude response when I asked about missing documents.', 'public_web', true],
+    ['KHI', 2, 3, ['service_quality'], 'Different counters told me different requirements.', 'public_web'],
+    ['KHI', 3, 4, ['overall_experience'], null, 'dispenser_kiosk'],
+    ['KHI', 5, 2, ['waiting_time', 'facilities'], 'Hall was very hot and the wait was long.', 'public_web'],
+    ['KHI', 7, 5, ['staff_behavior'], 'Officer was very cooperative.', 'public_web'],
+    ['KHI', 9, 3, ['waiting_time'], null, 'public_web'],
+  ];
+  const values = rows.map(([b, ago, rating, topics, comment, channel, complaint], i) => {
+    const branch = BRANCHES[b];
+    const dept = branch.depts[i % branch.depts.length];
+    const at = ago === 0 ? pktTodayClamped(`${String(9 + (i % 4)).padStart(2, '0')}:15:00`, 30 + i) : pkt(karachiDate(-ago), `${String(9 + (i % 6)).padStart(2, '0')}:${String((i * 7) % 60).padStart(2, '0')}:00`);
+    return { at, sql: `('${branch.id}', '${dept.id}', '${dept.prefix}-${100 + i}', ${rating}, ARRAY[${topics.map((t) => sqlLiteral(t)).join(',')}]::text[],
+      ${comment ? sqlLiteral(comment) : 'null'}, '${channel}', '${randomUUID()}', '${at}', ${complaint ? 'true' : 'false'}, 'en')` };
+  })
+    // Cloud feedback timestamps are kept increasing per branch, so insert oldest first.
+    .sort((a, b) => a.at.localeCompare(b.at))
+    .map((v) => v.sql);
+  pg.execSql(`insert into public.branch_feedback
+    (branch_id, department_id, ticket_number_snapshot, rating, categories, comments, channel, idempotency_key, submitted_at, is_complaint, language)
+    values ${values.join(',\n')};`);
+}
+
 function seed(pg: EphemeralLocalPostgres) {
   const u = TEST_USERS;
   const rows = Object.values(BRANCHES);
@@ -216,6 +261,7 @@ function seed(pg: EphemeralLocalPostgres) {
   `);
 
   const today = karachiDate(0);
+  seedFeedback(pg);
   const y1 = karachiDate(-1);
   const d2 = karachiDate(-2);
   const d3 = karachiDate(-3);
@@ -306,8 +352,13 @@ function verifyJwt(token: string): Record<string, unknown> | null {
   return claims;
 }
 
-type TestUser = (typeof TEST_USERS)[keyof typeof TEST_USERS];
-const refreshTokens = new Map<string, TestUser>();
+// Accounts known to the local Auth shim: the seeded fixtures plus any created from the portal.
+interface TestUser { id: string; email: string; password: string; meta: Record<string, unknown> }
+const authUsers = new Map<string, TestUser>(
+  Object.values(TEST_USERS).map((u) => [u.id, { id: u.id, email: u.email, password: u.password, meta: {} }]),
+);
+const findAuthUserByEmail = (email: string) => [...authUsers.values()].find((u) => u.email === email.toLowerCase());
+const refreshTokens = new Map<string, string>();
 function userObject(u: TestUser) {
   return {
     id: u.id,
@@ -316,7 +367,7 @@ function userObject(u: TestUser) {
     email: u.email,
     email_confirmed_at: new Date().toISOString(),
     app_metadata: { provider: 'email', providers: ['email'] },
-    user_metadata: {},
+    user_metadata: u.meta,
     factors: [],
     created_at: '2026-01-01T00:00:00Z',
     updated_at: new Date().toISOString(),
@@ -325,7 +376,7 @@ function userObject(u: TestUser) {
 function issueSession(u: TestUser) {
   const iat = Math.floor(Date.now() / 1000);
   const refresh = randomUUID();
-  refreshTokens.set(refresh, u);
+  refreshTokens.set(refresh, u.id);
   return {
     access_token: signJwt({
       sub: u.id, role: 'authenticated', aud: 'authenticated', email: u.email,
@@ -340,17 +391,89 @@ function issueSession(u: TestUser) {
   };
 }
 
+// Postgres-backed stand-in for the Supabase admin client used by admin-manage-user.
+function localAdminUserBackend(pg: EphemeralLocalPostgres): AdminUserBackend {
+  const q = <T>(sql: string) => pg.queryJson<T>(sql);
+  const yes = (cond: string) => q<{ v: boolean }>(`select jsonb_build_object('v', ${cond})::text;`).v;
+  const exec = (sql: string) => pg.tryExec(sql);
+  return {
+    async getCallerId(authorization) {
+      const claims = verifyJwt(authorization.replace(/^Bearer\s+/i, ''));
+      return typeof claims?.sub === 'string' ? claims.sub : null;
+    },
+    async isActiveSuperAdmin(userId) {
+      return yes(`exists(select 1 from public.profiles p join public.global_user_roles g on g.user_id = p.id
+        where p.id = ${sqlLiteral(userId)}::uuid and p.is_active and g.role = 'super_admin')`);
+    },
+    async isActiveBranch(branchId) {
+      return yes(`exists(select 1 from public.branches where id = ${sqlLiteral(branchId)}::uuid and status = 'active')`);
+    },
+    async findUser(userId) {
+      return q<{ id: string; display_name: string } | null>(`select coalesce((select jsonb_build_object('id', id, 'display_name', display_name)
+        from public.profiles where id = ${sqlLiteral(userId)}::uuid), 'null'::jsonb)::text;`);
+    },
+    async createUser({ email, password, displayName, mustChangePassword }) {
+      if (findAuthUserByEmail(email)) return { error: 'An account with this email already exists.' };
+      const id = randomUUID();
+      const meta = { display_name: displayName, must_change_password: mustChangePassword };
+      const error = exec(`insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data)
+        values (${sqlLiteral(id)}::uuid, ${sqlLiteral(email)}, now(), ${sqlLiteral(JSON.stringify(meta))}::jsonb);`);
+      if (error) return { error: 'The account could not be created.' };
+      authUsers.set(id, { id, email, password, meta });
+      return { id };
+    },
+    async setPassword(userId, password, mustChangePassword) {
+      const user = authUsers.get(userId);
+      if (!user) return 'unknown user';
+      user.password = password;
+      user.meta = { ...user.meta, must_change_password: mustChangePassword };
+      return null;
+    },
+    async deleteUser(userId) {
+      const error = exec(`delete from auth.users where id = ${sqlLiteral(userId)}::uuid;`);
+      if (!error) authUsers.delete(userId);
+      return error;
+    },
+    async grantAccess(userId, access, grantedBy) {
+      return access.kind === 'global'
+        ? exec(`insert into public.global_user_roles (user_id, role, granted_by)
+            values (${sqlLiteral(userId)}::uuid, ${sqlLiteral(access.role)}, ${sqlLiteral(grantedBy)}::uuid);`)
+        : exec(`insert into public.branch_memberships (user_id, branch_id, role, granted_by, is_active)
+            values (${sqlLiteral(userId)}::uuid, ${sqlLiteral(access.branchId)}::uuid, ${sqlLiteral(access.role)}, ${sqlLiteral(grantedBy)}::uuid, true);`);
+    },
+    async audit(entry) {
+      return exec(`insert into public.audit_logs (branch_id, actor_user_id, actor_type, action, resource_type, resource_id, outcome, metadata)
+        values (${entry.branch_id ? `${sqlLiteral(entry.branch_id)}::uuid` : 'null'}, ${sqlLiteral(entry.actor_user_id)}::uuid, 'user',
+          ${sqlLiteral(entry.action)}, 'user', ${sqlLiteral(entry.resource_id)}, ${sqlLiteral(entry.outcome)}, ${sqlLiteral(JSON.stringify(entry.metadata))}::jsonb);`);
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // PostgREST subset (RLS-enforced)
 // ---------------------------------------------------------------------------
 const IDENT = /^[a-z_][a-z0-9_]*$/;
 const procCache = new Map<string, { retset: boolean; void: boolean } | null>();
 
-function runAs(pg: EphemeralLocalPostgres, claims: Record<string, unknown> | null, sql: string) {
-  const wrapped = claims?.sub
+function runAs(pg: EphemeralLocalPostgres, claims: Record<string, unknown> | null, sql: string, commit = false) {
+  const scoped = claims?.sub
     ? asAuthenticated(String(claims.sub), sql, { aal: String(claims.aal ?? 'aal1'), iss: String(claims.iss ?? '') || undefined })
     : asAnon(sql);
+  const wrapped = commit ? scoped.replace(/rollback;\s*$/, 'commit;') : scoped;
   return pg.queryJsonWithPgError<unknown>(wrapped);
+}
+
+const arrayParamCache = new Map<string, Set<string>>();
+function arrayParams(pg: EphemeralLocalPostgres, fn: string): Set<string> {
+  if (!arrayParamCache.has(fn)) {
+    const names = pg.queryJson<string[]>(`
+      select coalesce(jsonb_agg(a.name), '[]'::jsonb)::text
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace,
+        unnest(p.proargnames, p.proargtypes::oid[]) as a(name, typ)
+      where n.nspname = 'public' and p.proname = ${sqlLiteral(fn)} and a.typ = 'text[]'::regtype;`);
+    arrayParamCache.set(fn, new Set(names ?? []));
+  }
+  return arrayParamCache.get(fn)!;
 }
 
 function rpcSql(pg: EphemeralLocalPostgres, fn: string, args: Record<string, unknown>): string {
@@ -366,6 +489,10 @@ function rpcSql(pg: EphemeralLocalPostgres, fn: string, args: Record<string, unk
   const argList = Object.entries(args).map(([k, v]) => {
     if (!IDENT.test(k)) throw Object.assign(new Error('invalid arg'), { status: 400 });
     if (v === null || v === undefined) return `${k} => NULL`;
+    // PostgREST passes a JSON list of plain values to a text[] parameter as a Postgres array.
+    if (Array.isArray(v) && v.every((x) => typeof x === 'string') && arrayParams(pg, fn).has(k)) {
+      return `${k} => ARRAY[${v.map((x) => sqlLiteral(x)).join(',')}]::text[]`;
+    }
     if (typeof v === 'object') return `${k} => ${sqlLiteral(JSON.stringify(v))}`;
     return `${k} => ${sqlLiteral(String(v))}`;
   }).join(', ');
@@ -590,10 +717,28 @@ async function main() {
     logger: { error: (...a: unknown[]) => console.error('[ingest]', ...a), warn: () => {} },
   });
 
+  // Real public Edge Functions (Deno entry files) with a service-role client pointed at this shim.
+  installDenoGlobals({
+    SUPABASE_URL: `http://127.0.0.1:${SHIM_PORT}`,
+    SUPABASE_ANON_KEY: LOCAL_ANON_KEY,
+    SUPABASE_SERVICE_ROLE_KEY: LOCAL_SERVICE_KEY,
+    PUBLIC_SERVICES_ORIGINS: `http://127.0.0.1:${PUBLIC_PORT}`,
+    PORTAL_ORIGIN: `http://127.0.0.1:${VITE_PORT}`,
+  });
+  const publicHandlers = new Map<string, (r: Request) => Response | Promise<Response>>();
+  for (const name of PUBLIC_FUNCTIONS) {
+    publicHandlers.set(name, await loadDenoFunction(join(REPO_ROOT, 'supabase', 'functions', name, 'index.ts')));
+  }
+
+  const manageUserHandler = createAdminManageUserHandler({
+    allowedOrigin: `http://127.0.0.1:${VITE_PORT}`,
+    createBackend: () => localAdminUserBackend(pg),
+  });
+
   const cors = {
     'access-control-allow-origin': '*',
     'access-control-allow-headers': '*',
-    'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS,HEAD',
+    'access-control-allow-methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD',
     'access-control-expose-headers': 'content-range, x-supabase-api-version',
   };
 
@@ -610,29 +755,35 @@ async function main() {
       const bodyText = Buffer.concat(chunks).toString('utf8');
       const body = (() => { try { return bodyText ? JSON.parse(bodyText) : {}; } catch { return {}; } })();
       const bearer = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
-      const claims = bearer && bearer !== LOCAL_ANON_KEY ? verifyJwt(bearer) : null;
+      const isServiceRole = bearer === LOCAL_SERVICE_KEY;
+      const claims = bearer && bearer !== LOCAL_ANON_KEY && !isServiceRole ? verifyJwt(bearer) : null;
 
       try {
         // ---- auth
         if (url.pathname === '/auth/v1/token') {
           const grant = url.searchParams.get('grant_type');
           if (grant === 'password') {
-            const user = Object.values(TEST_USERS).find((u) => u.email === String(body.email ?? '').toLowerCase());
+            const user = findAuthUserByEmail(String(body.email ?? ''));
             const ok = user && Buffer.byteLength(String(body.password ?? '')) === Buffer.byteLength(user.password)
               && timingSafeEqual(Buffer.from(String(body.password)), Buffer.from(user.password));
             if (!ok) return send(400, { error: 'invalid_grant', error_description: 'Invalid login credentials', code: 'invalid_credentials', msg: 'Invalid login credentials' });
             return send(200, issueSession(user!));
           }
           if (grant === 'refresh_token') {
-            const user = refreshTokens.get(String(body.refresh_token ?? ''));
+            const user = authUsers.get(refreshTokens.get(String(body.refresh_token ?? '')) ?? '');
             if (!user) return send(400, { error: 'invalid_grant', code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' });
             return send(200, issueSession(user));
           }
           return send(400, { error: 'unsupported_grant_type' });
         }
         if (url.pathname === '/auth/v1/user') {
-          const user = Object.values(TEST_USERS).find((u) => u.id === claims?.sub);
-          return user ? send(200, userObject(user)) : send(401, { code: 'bad_jwt', msg: 'invalid JWT' });
+          const user = authUsers.get(String(claims?.sub ?? ''));
+          if (!user) return send(401, { code: 'bad_jwt', msg: 'invalid JWT' });
+          if (req.method === 'PUT') {
+            if (typeof body.password === 'string') user.password = body.password;
+            if (body.data && typeof body.data === 'object') user.meta = { ...user.meta, ...body.data };
+          }
+          return send(200, userObject(user));
         }
         if (url.pathname === '/auth/v1/logout') return send(204, undefined);
         if (url.pathname.startsWith('/auth/v1/')) return send(200, {});
@@ -640,7 +791,11 @@ async function main() {
         // ---- REST
         if (url.pathname.startsWith('/rest/v1/rpc/')) {
           const fn = url.pathname.slice('/rest/v1/rpc/'.length);
-          const r = runAs(pg, claims, rpcSql(pg, fn, body));
+          const r = isServiceRole
+            ? pg.queryJsonWithPgError<unknown>(`begin; set local role service_role;
+                select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+                ${rpcSql(pg, fn, body)} commit;`)
+            : runAs(pg, claims, rpcSql(pg, fn, body), true);
           if (r.error) return send(pgErrorStatus(r.error.code), { code: r.error.code, message: r.error.message, details: null, hint: null });
           return send(200, r.data);
         }
@@ -653,7 +808,24 @@ async function main() {
           return send(200, wantsObject ? (rows[0] ?? null) : rows, { 'content-range': `0-${Math.max(rows.length - 1, 0)}/*` });
         }
 
-        // ---- Edge function (real handler)
+        // ---- Edge functions (real handlers)
+        const publicFn = publicHandlers.get(url.pathname.replace('/functions/v1/', ''));
+        if (publicFn) {
+          const headers = new Headers({ 'x-forwarded-for': '127.0.0.1' });
+          for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v);
+          const response = await publicFn(new Request(url.toString(), {
+            method: req.method, headers, body: req.method === 'POST' ? bodyText : undefined,
+          }));
+          return send(response.status, await response.text());
+        }
+        if (url.pathname === '/functions/v1/admin-manage-user') {
+          const headers = new Headers();
+          for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v);
+          const response = await manageUserHandler(new Request(url.toString(), {
+            method: req.method, headers, body: req.method === 'POST' ? bodyText : undefined,
+          }));
+          return send(response.status, await response.text());
+        }
         if (url.pathname === '/functions/v1/branch-sync-ingest') {
           const headers = new Headers();
           for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v);
@@ -710,10 +882,23 @@ async function main() {
     stdio: 'inherit',
   });
 
+  const publicVite = spawn(process.execPath, [viteBin, '--config', 'vite.public.config.ts', '--host', '127.0.0.1', '--port', String(PUBLIC_PORT), '--strictPort'], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      VITE_SUPABASE_URL: `http://127.0.0.1:${SHIM_PORT}`,
+      VITE_SUPABASE_PUBLISHABLE_KEY: LOCAL_ANON_KEY,
+      VITE_SUPABASE_ANON_KEY: LOCAL_ANON_KEY,
+    },
+    stdio: 'inherit',
+  });
+  console.log(`[local-stack] Public portal on http://127.0.0.1:${PUBLIC_PORT}`);
+
   const shutdown = () => {
     clearInterval(watcher);
     for (const k of [...children.keys()]) stopUniversal(k);
     vite.kill();
+    publicVite.kill();
     server.close();
     pg.stop();
     process.exit(0);

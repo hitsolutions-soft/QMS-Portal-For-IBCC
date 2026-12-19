@@ -10,6 +10,16 @@ interface BadgeProps {
   size?: 'sm' | 'md';
 }
 
+const ACRONYMS = new Set(['QR', 'MFA', 'RLS', 'PKT', 'API', 'HO', 'IP', 'SLA', 'CSV', 'PDF', 'JSON', 'UTC', 'ID', 'N/A', 'OK']);
+
+/** Render all-caps status words in title case ("ONLINE" → "Online"); codes and acronyms are kept. */
+function softenCaps(text: string): string {
+  if (text !== text.toUpperCase() || !/[A-Z]{2}/.test(text)) return text;
+  return text.replace(/[A-Z][A-Z/]*/g, (word) =>
+    ACRONYMS.has(word) ? word : word.charAt(0) + word.slice(1).toLowerCase(),
+  );
+}
+
 export function Badge({
   variant = 'blue',
   children,
@@ -29,8 +39,8 @@ export function Badge({
   };
 
   const style = variantStyles[variant] || variantStyles.blue;
-  const padding = size === 'sm' ? '2px 6px' : '3px 8px';
-  const fontSize = size === 'sm' ? '9px' : '10px';
+  const padding = size === 'sm' ? '1px 7px' : '2px 8px';
+  const fontSize = size === 'sm' ? '11px' : '11.5px';
 
   return (
     <span
@@ -40,12 +50,10 @@ export function Badge({
         alignItems: 'center',
         gap: '5px',
         padding,
-        borderRadius: '6px',
+        borderRadius: '999px',
         fontSize,
         fontWeight: 600,
-        fontFamily: 'var(--mono)',
-        textTransform: 'uppercase',
-        letterSpacing: '0.4px',
+        letterSpacing: '0.1px',
         color: style.color,
         background: style.bg,
         border: `1px solid ${style.border}`,
@@ -64,7 +72,7 @@ export function Badge({
           }}
         />
       )}
-      {children}
+      {typeof children === 'string' ? softenCaps(children) : children}
     </span>
   );
 }

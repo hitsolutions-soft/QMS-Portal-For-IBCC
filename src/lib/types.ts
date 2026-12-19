@@ -65,6 +65,7 @@ export type PageId =
   | 'branches'
   | 'reports'
   | 'analytics'
+  | 'feedback'
   | 'users'
   | 'settings'
   | 'audit';

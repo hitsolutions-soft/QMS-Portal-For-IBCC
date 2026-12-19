@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { Home, Languages, ShieldCheck } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Home, Languages, ShieldCheck, WifiOff } from 'lucide-react';
 import { PUBLIC_DICT } from '../i18n';
 import type { PublicLang } from '../types';
 
@@ -20,6 +20,7 @@ export function PublicShell({
 }: PublicShellProps) {
   const t = PUBLIC_DICT[lang];
   const isRtl = lang === 'ur';
+  const online = useOnlineStatus();
 
   return (
     <div className={`pub-shell ${isRtl ? 'pub-rtl' : 'pub-ltr'}`} dir={isRtl ? 'rtl' : 'ltr'}>
@@ -54,9 +55,9 @@ export function PublicShell({
 
           <div className="pub-header-actions">
             {showHomeLink && (
-              <button type="button" className="pub-nav-pill" onClick={onGoHome}>
-                <Home size={15} />
-                <span>{t.homeNav}</span>
+              <button type="button" className="pub-nav-pill" onClick={onGoHome} aria-label={t.homeNav}>
+                <Home size={16} />
+                <span className="pub-nav-label">{t.homeNav}</span>
               </button>
             )}
             <button
@@ -72,6 +73,13 @@ export function PublicShell({
         </div>
       </header>
 
+      {!online && (
+        <div className="pub-net-notice" role="status">
+          <WifiOff size={16} aria-hidden="true" />
+          <span>{t.offlineBanner}</span>
+        </div>
+      )}
+
       <main className="pub-main">{children}</main>
 
       <footer className="pub-footer">
@@ -79,4 +87,20 @@ export function PublicShell({
       </footer>
     </div>
   );
+}
+
+function useOnlineStatus(): boolean {
+  const [online, setOnline] = useState(
+    typeof navigator === 'undefined' || typeof navigator.onLine !== 'boolean' ? true : navigator.onLine,
+  );
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine !== false);
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  }, []);
+  return online;
 }

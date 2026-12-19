@@ -1,17 +1,17 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   TrendingUp,
-  Building2,
+  Ticket,
   CheckCircle2,
   Clock,
   RefreshCw,
   Printer,
   AlertCircle,
   AlertTriangle,
-  Layers,
-  Monitor,
   BarChart3,
   ExternalLink,
+  ArrowLeft,
+  Building2,
 } from 'lucide-react';
 import type {
   PageId,
@@ -27,12 +27,18 @@ import {
   loadAnalyticsBranchComparison,
   loadAnalyticsDepartmentWorkload,
   loadAnalyticsCounterUtilization,
+  loadBranchMonitoringCards,
 } from '../lib/data';
+import { addDaysToDateString, formatOperationalDateLabel, getKarachiDateString } from '../lib/operationalDate';
+import { usePreferences, WAIT_TARGET_SECONDS } from '../lib/preferences';
+import { buildBranchFindings, formatMinutes, networkTotals } from '../lib/insights';
 import { StatCard } from '../components/common/StatCard';
 import { Badge } from '../components/common/Badge';
 import { EmptyState } from '../components/common/EmptyState';
 import { PageHeader } from '../components/common/PageHeader';
 import { Skeleton, TableSkeleton } from '../components/common/LoadingSkeleton';
+import { FindingsList } from '../components/common/FindingsList';
+import { BarList, ChartLegend, ColumnChart, DonutChart, LineChart } from '../components/charts/Charts';
 import { BranchDetailModal } from '../components/modals/BranchDetailModal';
 
 interface AnalyticsPageProps {
@@ -45,28 +51,18 @@ interface AnalyticsPageProps {
 }
 
 type DatePreset = 'today' | 'yesterday' | 'last_7_days' | 'last_30_days' | 'this_month' | 'custom';
+type CompareMetric = 'volume' | 'wait' | 'completion' | 'target';
 
 function formatSeconds(sec: number | null | undefined): string {
-  if (sec === null || sec === undefined) return '0s';
-  if (sec <= 0) return '0s';
+  if (!sec || sec <= 0) return '0s';
   const m = Math.floor(sec / 60);
   const s = Math.round(sec % 60);
   if (m === 0) return `${s}s`;
+  if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
   return `${m}m ${s}s`;
 }
 
-function buildSmoothPath(points: Array<{ x: number; y: number }>): string {
-  if (points.length === 0) return '';
-  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
-  let d = `M ${points[0].x} ${points[0].y}`;
-  for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[i];
-    const p1 = points[i + 1];
-    const cx = (p0.x + p1.x) / 2;
-    d += ` C ${cx} ${p0.y}, ${cx} ${p1.y}, ${p1.x} ${p1.y}`;
-  }
-  return d;
-}
+const pct = (v: number) => `${Math.round(v * 10) / 10}%`;
 
 export function AnalyticsPage({
   access,
@@ -76,16 +72,19 @@ export function AnalyticsPage({
   onChangeSelectedBranch,
   onOpenBranchInNewTab,
 }: AnalyticsPageProps) {
-  const [datePreset, setDatePreset] = useState<DatePreset>('last_30_days');
+  const { defaultDateRange } = usePreferences();
+  const [datePreset, setDatePreset] = useState<DatePreset>(defaultDateRange);
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [compareMetric, setCompareMetric] = useState<CompareMetric>('volume');
 
   const [executiveData, setExecutiveData] = useState<AnalyticsExecutivePayload | null>(null);
   const [branchComparison, setBranchComparison] = useState<BranchComparisonRecord[]>([]);
   const [departmentWorkload, setDepartmentWorkload] = useState<DepartmentWorkloadRecord[]>([]);
   const [counterUtilization, setCounterUtilization] = useState<CounterUtilizationRecord[]>([]);
+  const [monitoring, setMonitoring] = useState<BranchMonitoringCard[]>([]);
   const [inspectedBranch, setInspectedBranch] = useState<BranchComparisonRecord | null>(null);
 
   const selectedBranch = useMemo(
@@ -94,37 +93,29 @@ export function AnalyticsPage({
   );
 
   const computedDateRange = useMemo(() => {
-    const now = new Date();
-    const pktNow = new Date(now.getTime() + (5 * 60 - now.getTimezoneOffset()) * 60000);
-    const fmt = (d: Date) => d.toISOString().split('T')[0];
-    const todayStr = fmt(pktNow);
-
-    if (datePreset === 'today') return { start: todayStr, end: todayStr };
-    if (datePreset === 'yesterday') {
-      const y = new Date(pktNow);
-      y.setDate(y.getDate() - 1);
-      const yStr = fmt(y);
-      return { start: yStr, end: yStr };
+    const today = getKarachiDateString();
+    switch (datePreset) {
+      case 'today':
+        return { start: today, end: today };
+      case 'yesterday': {
+        const y = addDaysToDateString(today, -1);
+        return { start: y, end: y };
+      }
+      case 'last_7_days':
+        return { start: addDaysToDateString(today, -6), end: today };
+      case 'last_30_days':
+        return { start: addDaysToDateString(today, -29), end: today };
+      case 'this_month':
+        return { start: `${today.slice(0, 7)}-01`, end: today };
+      default: {
+        const start = customStart || today;
+        const end = customEnd || today;
+        return start <= end ? { start, end } : { start: end, end: start };
+      }
     }
-    if (datePreset === 'last_7_days') {
-      const past = new Date(pktNow);
-      past.setDate(past.getDate() - 6);
-      return { start: fmt(past), end: todayStr };
-    }
-    if (datePreset === 'last_30_days') {
-      const past = new Date(pktNow);
-      past.setDate(past.getDate() - 29);
-      return { start: fmt(past), end: todayStr };
-    }
-    if (datePreset === 'this_month') {
-      const startOfMonth = new Date(pktNow.getFullYear(), pktNow.getMonth(), 1);
-      return { start: fmt(startOfMonth), end: todayStr };
-    }
-    return {
-      start: customStart || todayStr,
-      end: customEnd || todayStr,
-    };
   }, [datePreset, customStart, customEnd]);
+
+  const periodLabel = `${formatOperationalDateLabel(computedDateRange.start)} – ${formatOperationalDateLabel(computedDateRange.end)}`;
 
   const fetchAnalytics = useCallback(async () => {
     if (isDevBypass) {
@@ -132,6 +123,7 @@ export function AnalyticsPage({
       setBranchComparison([]);
       setDepartmentWorkload([]);
       setCounterUtilization([]);
+      setMonitoring([]);
       setError(null);
       setLoading(false);
       return;
@@ -143,16 +135,18 @@ export function AnalyticsPage({
     const { start, end } = computedDateRange;
 
     try {
-      const [execPayload, branches, depts, counters] = await Promise.all([
+      const [execPayload, branches, depts, counters, cards] = await Promise.all([
         loadAnalyticsExecutiveSummary(branchParam, start, end),
         loadAnalyticsBranchComparison(start, end),
         loadAnalyticsDepartmentWorkload(branchParam, start, end),
         loadAnalyticsCounterUtilization(branchParam, start, end),
+        loadBranchMonitoringCards().catch(() => [] as BranchMonitoringCard[]),
       ]);
       setExecutiveData(execPayload);
       setBranchComparison(branches);
       setDepartmentWorkload(depts);
       setCounterUtilization(counters);
+      setMonitoring(cards);
     } catch (err: unknown) {
       console.error('Failed to load analytics dashboard:', err);
       setError(err instanceof Error ? err.message : 'Failed to load performance analytics.');
@@ -167,119 +161,123 @@ export function AnalyticsPage({
 
   const summary = executiveData?.summary;
 
-  // Smooth SVG trend chart data
-  const trendChart = useMemo(() => {
-    const width = 640;
-    const height = 225;
-    const padLeft = 46;
-    const padRight = 22;
-    const padTop = 18;
-    const padBottom = 34;
-    const plotW = width - padLeft - padRight;
-    const plotH = height - padTop - padBottom;
-
-    const raw = executiveData?.daily_trends ?? [];
-    const series = raw.slice(-14);
-    const maxVal = Math.max(4, ...series.map((p) => Math.max(p.issued, p.completed)));
-    const yMax = Math.ceil(maxVal / 4) * 4;
-    const yTicks = [0, Math.round(yMax * 0.25), Math.round(yMax * 0.5), Math.round(yMax * 0.75), yMax];
-
-    const coords = series.map((pt, idx) => {
-      const x =
-        series.length === 1
-          ? padLeft + plotW / 2
-          : padLeft + (idx / (series.length - 1)) * plotW;
-      return {
-        label: pt.summary_date.slice(5),
-        issued: pt.issued,
-        completed: pt.completed,
-        avgWait: pt.avg_wait_seconds,
-        x,
-        yIssued: padTop + plotH - (pt.issued / yMax) * plotH,
-        yCompleted: padTop + plotH - (pt.completed / yMax) * plotH,
-      };
-    });
-
-    const lineIssued = buildSmoothPath(coords.map((c) => ({ x: c.x, y: c.yIssued })));
-    const lineCompleted = buildSmoothPath(coords.map((c) => ({ x: c.x, y: c.yCompleted })));
-    const baselineY = padTop + plotH;
-    const areaIssued =
-      coords.length > 1
-        ? `${lineIssued} L ${coords[coords.length - 1].x} ${baselineY} L ${coords[0].x} ${baselineY} Z`
-        : '';
-
-    return { width, height, padLeft, padRight, padTop, plotH, yMax, yTicks, coords, lineIssued, lineCompleted, areaIssued };
-  }, [executiveData]);
-
-  // Disposition breakdown horizontal bars
-  const disposition = useMemo(() => {
-    const completed = summary?.total_completed ?? 0;
-    const transferred = summary?.total_transferred ?? 0;
-    const held = summary?.total_held ?? 0;
-    const skipped = summary?.total_skipped ?? 0;
-    const cancelled = summary?.total_cancelled ?? 0;
-    const max = Math.max(1, completed, transferred, held, skipped, cancelled);
+  // Daily series over the whole range; days without records count as zero.
+  const daily = useMemo(() => {
+    const byDate = new Map((executiveData?.daily_trends ?? []).map((p) => [p.summary_date, p]));
+    const dates: string[] = [];
+    for (let d = computedDateRange.start; d <= computedDateRange.end && dates.length < 400; d = addDaysToDateString(d, 1)) {
+      dates.push(d);
+    }
     return {
-      total: summary?.total_issued ?? 0,
-      max,
-      items: [
-        { label: 'Completed', count: completed, tone: 'green' as const },
-        { label: 'Transferred', count: transferred, tone: 'sky' as const },
-        { label: 'Held', count: held, tone: 'amber' as const },
-        { label: 'Skipped', count: skipped, tone: 'slate' as const },
-        { label: 'Cancelled', count: cancelled, tone: 'red' as const },
-      ],
+      hasData: byDate.size > 0,
+      labels: dates.map((d) => formatOperationalDateLabel(d).replace(/, \d{4}$/, '')),
+      tooltipLabels: dates.map((d) => formatOperationalDateLabel(d)),
+      issued: dates.map((d) => byDate.get(d)?.issued ?? 0),
+      completed: dates.map((d) => byDate.get(d)?.completed ?? 0),
+      skipped: dates.map((d) => byDate.get(d)?.skipped ?? 0),
+      waitMinutes: dates.map((d) => Math.round(((byDate.get(d)?.avg_wait_seconds ?? 0) / 60) * 10) / 10),
     };
+  }, [executiveData, computedDateRange]);
+
+  const outcomeSegments = useMemo(() => {
+    const issued = summary?.total_issued ?? 0;
+    const served = summary?.total_completed ?? 0;
+    const skipped = summary?.total_skipped ?? 0;
+    const held = summary?.total_held ?? 0;
+    const moved = (summary?.total_transferred ?? 0) + (summary?.total_cancelled ?? 0);
+    return [
+      { key: 'served', label: 'Served', value: served, color: 'var(--series-3)' },
+      { key: 'skipped', label: 'Skipped', value: skipped, color: 'var(--series-2)' },
+      { key: 'held', label: 'Held', value: held, color: 'var(--series-4)' },
+      { key: 'moved', label: 'Transferred / cancelled', value: moved, color: 'var(--series-5)' },
+      { key: 'open', label: 'Not completed', value: Math.max(0, issued - served - skipped - held - moved), color: 'var(--viz-neutral)' },
+    ];
   }, [summary]);
 
+  const comparisonRows = useMemo(
+    () => [...branchComparison].sort((a, b) => b.total_issued - a.total_issued),
+    [branchComparison]
+  );
+  const network = useMemo(() => networkTotals(branchComparison), [branchComparison]);
+  const scopedRow = selectedBranchId ? branchComparison.find((r) => r.branch_id === selectedBranchId) ?? null : null;
+
+  const findings = useMemo(() => {
+    const rows = selectedBranchId ? branchComparison.filter((r) => r.branch_id === selectedBranchId) : branchComparison;
+    const cards = selectedBranchId ? monitoring.filter((m) => m.branch_id === selectedBranchId) : monitoring;
+    return buildBranchFindings(rows, cards, periodLabel);
+  }, [branchComparison, monitoring, selectedBranchId, periodLabel]);
+
+  // Best / worst per column (only among branches with activity) for the comparison table.
+  const extremes = useMemo(() => {
+    const active = comparisonRows.filter((r) => r.total_issued > 0);
+    if (active.length < 2) return null;
+    const by = (fn: (r: BranchComparisonRecord) => number) => {
+      const values = active.map(fn);
+      return { max: Math.max(...values), min: Math.min(...values) };
+    };
+    return {
+      completion: by((r) => r.completion_rate),
+      wait: by((r) => r.avg_wait_seconds),
+      target: by((r) => r.sla_compliance_rate),
+    };
+  }, [comparisonRows]);
+
+  function rankClass(value: number, range: { max: number; min: number } | undefined, higherIsBetter: boolean) {
+    if (!range || range.max === range.min) return '';
+    if (value === (higherIsBetter ? range.max : range.min)) return 'cell-best';
+    if (value === (higherIsBetter ? range.min : range.max)) return 'cell-worst';
+    return '';
+  }
+
   const topCounters = useMemo(
-    () => [...counterUtilization].sort((a, b) => b.tickets_served - a.tickets_served).slice(0, 6),
+    () => counterUtilization.filter((c) => c.tickets_served > 0).sort((a, b) => b.tickets_served - a.tickets_served).slice(0, 8),
     [counterUtilization]
   );
+
+  const showComparison = hasGlobalAccess && comparisonRows.length > 0;
 
   return (
     <div className="module-container">
       <PageHeader
         icon={<TrendingUp size={20} />}
         title={selectedBranch ? `Analytics — ${selectedBranch.name}` : 'Analytics'}
-        subtitle="Branch ticket volume, wait times, and service counter output"
+        subtitle={`Ticket volume, waiting times, branch comparison and recommendations · ${periodLabel}`}
         actions={
           <>
             {selectedBranch && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => onOpenBranchInNewTab(selectedBranch.id, 'analytics')}
-              >
-                <ExternalLink size={14} /> Open in New Tab
-              </button>
+              <>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => onChangeSelectedBranch(null)}>
+                  <ArrowLeft size={14} /> All branches
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onOpenBranchInNewTab(selectedBranch.id, 'analytics')}
+                >
+                  <ExternalLink size={14} /> New tab
+                </button>
+              </>
             )}
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
               <Printer size={14} /> Print
             </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => void fetchAnalytics()}
-              disabled={loading}
-            >
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => void fetchAnalytics()} disabled={loading}>
               <RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh
             </button>
           </>
         }
       />
 
-      {/* Filter Strip */}
       <div className="toolbar-card">
         <div className="analytics-controls-grid">
           <div className="form-group">
-            <label htmlFor="analytics-branch-select">Branch Scope</label>
+            <label htmlFor="analytics-branch-select">Branch</label>
             <select
               id="analytics-branch-select"
               value={selectedBranchId ?? 'all'}
               onChange={(e) => onChangeSelectedBranch(e.target.value === 'all' ? null : e.target.value)}
             >
-              <option value="all">All Registered Branches ({access.branches.length})</option>
+              <option value="all">All branches ({access.branches.length})</option>
               {access.branches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name} ({b.code})
@@ -289,45 +287,27 @@ export function AnalyticsPage({
           </div>
 
           <div className="form-group">
-            <label htmlFor="analytics-date-select">Date Range</label>
-            <select
-              id="analytics-date-select"
-              value={datePreset}
-              onChange={(e) => setDatePreset(e.target.value as DatePreset)}
-            >
+            <label htmlFor="analytics-date-select">Period</label>
+            <select id="analytics-date-select" value={datePreset} onChange={(e) => setDatePreset(e.target.value as DatePreset)}>
               <option value="today">Today</option>
               <option value="yesterday">Yesterday</option>
-              <option value="last_7_days">Last 7 Days</option>
-              <option value="last_30_days">Last 30 Days</option>
-              <option value="this_month">Current Month</option>
-              <option value="custom">Custom Range…</option>
+              <option value="last_7_days">Last 7 days</option>
+              <option value="last_30_days">Last 30 days</option>
+              <option value="this_month">This month</option>
+              <option value="custom">Custom range…</option>
             </select>
           </div>
 
           {datePreset === 'custom' && (
             <div className="form-group">
-              <label>Custom Dates</label>
+              <label>From – to</label>
               <div className="custom-date-inputs">
-                <input
-                  type="date"
-                  value={customStart}
-                  onChange={(e) => setCustomStart(e.target.value)}
-                />
+                <input type="date" value={customStart} onChange={(e) => setCustomStart(e.target.value)} aria-label="Start date" />
                 <span>to</span>
-                <input
-                  type="date"
-                  value={customEnd}
-                  onChange={(e) => setCustomEnd(e.target.value)}
-                />
+                <input type="date" value={customEnd} onChange={(e) => setCustomEnd(e.target.value)} aria-label="End date" />
               </div>
             </div>
           )}
-        </div>
-
-        <div className="toolbar-right" style={{ alignSelf: 'flex-end' }}>
-          <span className="record-count analytics-date-range-pill">
-            {computedDateRange.start} → {computedDateRange.end}
-          </span>
         </div>
       </div>
 
@@ -341,370 +321,485 @@ export function AnalyticsPage({
         </div>
       )}
 
-      {/* 4-Card Executive KPI Strip */}
       <div className="metric-grid">
         <StatCard
-          label="Printed Tickets"
-          value={String(summary?.total_issued ?? 0)}
+          label="Tickets printed"
+          value={(summary?.total_issued ?? 0).toLocaleString('en-US')}
           detail={`${summary?.total_called ?? 0} called · ${summary?.total_skipped ?? 0} skipped`}
-          icon={<Building2 size={18} />}
-          tone="blue"
-          accent="blue"
+          icon={<Ticket size={16} />}
+          trend={daily.hasData ? daily.issued : undefined}
         />
         <StatCard
-          label="Served Tickets"
-          value={String(summary?.total_completed ?? 0)}
-          detail={`${summary?.completion_rate ?? 0}% completion rate`}
-          icon={<CheckCircle2 size={18} />}
-          tone="green"
+          label="Tickets served"
+          value={(summary?.total_completed ?? 0).toLocaleString('en-US')}
+          detail={`${summary?.completion_rate ?? 0}% of printed tickets`}
+          icon={<CheckCircle2 size={16} />}
+          trend={daily.hasData ? daily.completed : undefined}
+          trendColor="var(--series-3)"
         />
         <StatCard
-          label="Avg Wait Time"
+          label="Average wait"
           value={formatSeconds(summary?.avg_wait_seconds)}
-          detail={`Median (P50): ${formatSeconds(summary?.p50_wait_seconds)} · P90: ${formatSeconds(summary?.p90_wait_seconds)}`}
-          icon={<Clock size={18} />}
-          tone="amber"
+          detail={`Median ${formatSeconds(summary?.p50_wait_seconds)} · 90th percentile ${formatSeconds(summary?.p90_wait_seconds)}`}
+          icon={<Clock size={16} />}
+          accent={(summary?.avg_wait_seconds ?? 0) > WAIT_TARGET_SECONDS ? 'amber' : 'none'}
         />
         <StatCard
-          label="Exceeded 15-Min Target"
-          value={String(summary?.sla_breach_count ?? 0)}
-          detail={`${summary?.sla_compliance_rate ?? 100}% within 15-min target`}
-          icon={<AlertTriangle size={18} />}
+          label="Within 15-min target"
+          value={`${summary?.sla_compliance_rate ?? 100}%`}
+          detail={`${summary?.sla_breach_count ?? 0} visitors waited longer than 15 min`}
+          icon={<AlertTriangle size={16} />}
           tone={(summary?.sla_breach_count ?? 0) > 0 ? 'red' : 'slate'}
-          accent={(summary?.sla_breach_count ?? 0) > 0 ? 'red' : 'none'}
+          accent={(summary?.sla_compliance_rate ?? 100) < 90 ? 'red' : 'none'}
         />
       </div>
 
-      {/* Prominent Full-Width Branch Performance Comparison (All Branches scope) */}
-      {!selectedBranch && hasGlobalAccess && (
+      {/* Trends */}
+      <div className="viz-grid-2 even">
         <section className="panel">
           <div className="panel-heading">
             <div>
-              <h2>Branch Performance Comparison</h2>
-              <p>Ticket volume, completion rate, and average wait time across branches</p>
+              <h2>Daily Ticket Volume</h2>
+              <p>Printed, served and skipped tickets per day</p>
             </div>
-            <Badge variant="gray" size="sm">{branchComparison.length} BRANCHES</Badge>
+            <ChartLegend
+              items={[
+                { name: 'Printed', color: 'var(--series-1)' },
+                { name: 'Served', color: 'var(--series-3)' },
+                { name: 'Skipped', color: 'var(--series-2)' },
+              ]}
+            />
+          </div>
+          <div className="panel-body">
+            {loading ? (
+              <Skeleton height="230px" borderRadius="8px" />
+            ) : !daily.hasData ? (
+              <EmptyState icon={<BarChart3 size={22} />} title="No ticket activity in this period" text="Choose a longer period or another branch." compact />
+            ) : (
+              <LineChart
+                labels={daily.labels}
+                tooltipLabels={daily.tooltipLabels}
+                series={[
+                  { key: 'issued', name: 'Printed', color: 'var(--series-1)', values: daily.issued },
+                  { key: 'completed', name: 'Served', color: 'var(--series-3)', values: daily.completed },
+                  { key: 'skipped', name: 'Skipped', color: 'var(--series-2)', values: daily.skipped },
+                ]}
+                ariaLabel="Daily printed, served and skipped tickets"
+              />
+            )}
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Average Wait per Day</h2>
+              <p>Minutes from ticket print to call, against the 15-minute service target</p>
+            </div>
+          </div>
+          <div className="panel-body">
+            {loading ? (
+              <Skeleton height="230px" borderRadius="8px" />
+            ) : !daily.hasData ? (
+              <EmptyState icon={<Clock size={22} />} title="No waiting-time data" text="Waiting times appear once tickets are called." compact />
+            ) : (
+              <LineChart
+                labels={daily.labels}
+                tooltipLabels={daily.tooltipLabels}
+                series={[{ key: 'wait', name: 'Average wait', color: 'var(--series-5)', values: daily.waitMinutes }]}
+                valueFormat={(v) => `${v} min`}
+                area={false}
+                reference={{ value: WAIT_TARGET_SECONDS / 60, label: 'Target 15 min' }}
+                ariaLabel="Average wait in minutes per day"
+              />
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Branch comparison */}
+      {showComparison && !selectedBranch && (
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Branch Comparison</h2>
+              <p>How each branch performed in the selected period. Select a branch to see its own analytics.</p>
+            </div>
+            <div className="segmented" role="group" aria-label="Comparison measure">
+              {(
+                [
+                  ['volume', 'Volume'],
+                  ['wait', 'Average wait'],
+                  ['completion', 'Completion'],
+                  ['target', 'Within target'],
+                ] as Array<[CompareMetric, string]>
+              ).map(([key, label]) => (
+                <button key={key} type="button" className={compareMetric === key ? 'active' : ''} onClick={() => setCompareMetric(key)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="panel-body">
+            {loading ? (
+              <Skeleton height="240px" borderRadius="8px" />
+            ) : compareMetric === 'volume' ? (
+              <>
+                <ChartLegend
+                  items={[
+                    { name: 'Printed', color: 'var(--series-1)' },
+                    { name: 'Served', color: 'var(--series-3)' },
+                    { name: 'Skipped', color: 'var(--series-2)' },
+                  ]}
+                />
+                <ColumnChart
+                  categories={comparisonRows.map((r) => r.branch_name)}
+                  series={[
+                    { key: 'issued', name: 'Printed', color: 'var(--series-1)', values: comparisonRows.map((r) => r.total_issued) },
+                    { key: 'completed', name: 'Served', color: 'var(--series-3)', values: comparisonRows.map((r) => r.total_completed) },
+                    { key: 'skipped', name: 'Skipped', color: 'var(--series-2)', values: comparisonRows.map((r) => r.total_skipped) },
+                  ]}
+                  onSelectCategory={(i) => onChangeSelectedBranch(comparisonRows[i].branch_id)}
+                  ariaLabel="Printed, served and skipped tickets by branch"
+                />
+              </>
+            ) : compareMetric === 'wait' ? (
+              <BarList
+                rows={[...comparisonRows]
+                  .filter((r) => r.total_issued > 0)
+                  .sort((a, b) => b.avg_wait_seconds - a.avg_wait_seconds)
+                  .map((r) => ({
+                    key: r.branch_id,
+                    label: r.branch_name,
+                    sublabel: `90th percentile ${formatMinutes(r.p90_wait_seconds)}`,
+                    value: Math.round((r.avg_wait_seconds / 60) * 10) / 10,
+                    color: r.avg_wait_seconds > WAIT_TARGET_SECONDS ? 'var(--status-critical)' : 'var(--series-1)',
+                  }))}
+                valueFormat={(v) => `${v} min`}
+                reference={{ value: WAIT_TARGET_SECONDS / 60, label: '15-minute service target' }}
+                emptyText="No branch recorded waiting times in this period."
+                onSelect={onChangeSelectedBranch}
+              />
+            ) : compareMetric === 'completion' ? (
+              <BarList
+                rows={[...comparisonRows]
+                  .filter((r) => r.total_issued > 0)
+                  .sort((a, b) => b.completion_rate - a.completion_rate)
+                  .map((r) => ({
+                    key: r.branch_id,
+                    label: r.branch_name,
+                    sublabel: `${r.total_completed} of ${r.total_issued} served`,
+                    value: r.completion_rate,
+                    color: r.completion_rate < 80 ? 'var(--status-serious)' : 'var(--series-3)',
+                  }))}
+                max={100}
+                valueFormat={pct}
+                reference={{ value: 80, label: '80% completion benchmark' }}
+                emptyText="No branch printed tickets in this period."
+                onSelect={onChangeSelectedBranch}
+              />
+            ) : (
+              <BarList
+                rows={[...comparisonRows]
+                  .filter((r) => r.total_issued > 0)
+                  .sort((a, b) => b.sla_compliance_rate - a.sla_compliance_rate)
+                  .map((r) => ({
+                    key: r.branch_id,
+                    label: r.branch_name,
+                    sublabel: `${r.sla_breach_count} waited over 15 min`,
+                    value: r.sla_compliance_rate,
+                    color: r.sla_compliance_rate < 90 ? 'var(--status-serious)' : 'var(--series-1)',
+                  }))}
+                max={100}
+                valueFormat={pct}
+                reference={{ value: 90, label: '90% of visitors within target' }}
+                emptyText="No branch recorded waiting times in this period."
+                onSelect={onChangeSelectedBranch}
+              />
+            )}
           </div>
 
-          {loading ? (
-            <TableSkeleton rows={3} cols={6} />
-          ) : branchComparison.length === 0 ? (
-            <EmptyState
-              icon={<Building2 size={22} />}
-              title="No branch metrics recorded"
-              text="Branch performance data appears once daily ticket summaries are available."
-              compact
-            />
-          ) : (
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Branch</th>
-                    <th>Branch Code</th>
-                    <th>Printed</th>
-                    <th>Served</th>
-                    <th>Completion</th>
-                    <th>Avg Wait</th>
-                    <th>Peak Hour</th>
-                    <th className="col-right">Actions</th>
+          <div className="table-wrap" style={{ borderTop: '1px solid var(--border-light)' }}>
+            <table>
+              <thead>
+                <tr>
+                  <th style={{ width: 48 }}>#</th>
+                  <th>Branch</th>
+                  <th className="col-right">Printed</th>
+                  <th className="col-right">Served</th>
+                  <th className="col-right">Skipped</th>
+                  <th className="col-right">Completion</th>
+                  <th className="col-right">Avg wait</th>
+                  <th className="col-right">Within target</th>
+                  <th className="col-right">Counters</th>
+                  <th>Peak hour</th>
+                  <th className="col-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {comparisonRows.map((row, idx) => (
+                  <tr key={row.branch_id} className="clickable-row" onClick={() => onChangeSelectedBranch(row.branch_id)}>
+                    <td>
+                      <span className="rank-num">{idx + 1}</span>
+                    </td>
+                    <td>
+                      <strong>{row.branch_name}</strong>
+                      <span className="sub-id">
+                        <span className="mono">{row.branch_code}</span>
+                      </span>
+                    </td>
+                    <td className="col-right">
+                      <strong>{row.total_issued}</strong>
+                      <span className="sub-id">
+                        {network.issued > 0 ? `${Math.round((row.total_issued / network.issued) * 100)}% of network` : '—'}
+                      </span>
+                    </td>
+                    <td className="col-right">{row.total_completed}</td>
+                    <td className="col-right">{row.total_skipped}</td>
+                    <td className={`col-right ${row.total_issued > 0 ? rankClass(row.completion_rate, extremes?.completion, true) : ''}`}>
+                      {row.total_issued > 0 ? `${row.completion_rate}%` : '—'}
+                    </td>
+                    <td className={`col-right ${row.total_issued > 0 ? rankClass(row.avg_wait_seconds, extremes?.wait, false) : ''}`}>
+                      {row.total_issued > 0 ? formatSeconds(row.avg_wait_seconds) : '—'}
+                    </td>
+                    <td className={`col-right ${row.total_issued > 0 ? rankClass(row.sla_compliance_rate, extremes?.target, true) : ''}`}>
+                      {row.total_issued > 0 ? `${row.sla_compliance_rate}%` : '—'}
+                    </td>
+                    <td className="col-right">{row.active_counters}</td>
+                    <td>{row.peak_hour && row.peak_hour !== 'N/A' ? row.peak_hour : '—'}</td>
+                    <td className="col-right">
+                      <div className="table-actions">
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setInspectedBranch(row);
+                          }}
+                        >
+                          Live status
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenBranchInNewTab(row.branch_id, 'analytics');
+                          }}
+                          title={`Open ${row.branch_name} analytics in a new tab`}
+                        >
+                          <ExternalLink size={12} />
+                        </button>
+                      </div>
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {branchComparison.map((row) => (
-                    <tr
-                      key={row.branch_id}
-                      className="clickable-row"
-                      onClick={() => setInspectedBranch(row)}
-                    >
-                      <td><strong>{row.branch_name}</strong></td>
-                      <td>
-                        <span className="code-pill" title={row.branch_code}>{row.branch_code}</span>
-                      </td>
-                      <td>{row.total_issued}</td>
-                      <td><span className="badge-status-completed">{row.total_completed}</span></td>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <div className="hbar-track" style={{ width: 64, height: 8 }}>
-                            <div className="hbar-fill green" style={{ width: `${Math.min(100, row.completion_rate)}%` }} />
-                          </div>
-                          <strong>{row.completion_rate}%</strong>
-                        </div>
-                      </td>
-                      <td className="mono">{formatSeconds(row.avg_wait_seconds)}</td>
-                      <td><Badge variant="gray" size="sm">{row.peak_hour}</Badge></td>
-                      <td className="col-right">
-                        <div className="table-actions">
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setInspectedBranch(row);
-                            }}
-                          >
-                            Inspect
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenBranchInNewTab(row.branch_id, 'analytics');
-                            }}
-                            title={`Open ${row.branch_name} analytics in a new tab`}
-                          >
-                            <ExternalLink size={12} /> New Tab
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                ))}
+                <tr className="network-row">
+                  <td />
+                  <td>All branches</td>
+                  <td className="col-right">{network.issued}</td>
+                  <td className="col-right">{network.completed}</td>
+                  <td className="col-right">{network.skipped}</td>
+                  <td className="col-right">{network.issued > 0 ? `${network.completionRate}%` : '—'}</td>
+                  <td className="col-right">{network.completed > 0 ? formatSeconds(network.avgWaitSeconds) : '—'}</td>
+                  <td className="col-right">{summary ? `${summary.sla_compliance_rate}%` : '—'}</td>
+                  <td className="col-right">{comparisonRows.reduce((s, r) => s + r.active_counters, 0)}</td>
+                  <td />
+                  <td />
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div className="panel-footnote">
+            <span>
+              Green marks the best and red the weakest branch for each measure, among branches with activity. Network average wait is weighted by tickets served.
+            </span>
+          </div>
+        </section>
+      )}
+
+      {/* Selected branch versus the network */}
+      {selectedBranch && scopedRow && branchComparison.length > 1 && (
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>{selectedBranch.name} Compared with the Network</h2>
+              <p>This branch against all branches combined for the same period</p>
             </div>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Measure</th>
+                  <th className="col-right">{selectedBranch.name}</th>
+                  <th className="col-right">All branches</th>
+                  <th>Assessment</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[
+                  {
+                    label: 'Share of tickets printed',
+                    branch: network.issued > 0 ? `${Math.round((scopedRow.total_issued / network.issued) * 100)}%` : '—',
+                    net: '100%',
+                    verdict: `${scopedRow.total_issued} of ${network.issued} tickets`,
+                    tone: '',
+                  },
+                  {
+                    label: 'Completion rate',
+                    branch: `${scopedRow.completion_rate}%`,
+                    net: `${network.completionRate}%`,
+                    verdict: scopedRow.completion_rate >= network.completionRate ? 'At or above network' : 'Below network',
+                    tone: scopedRow.completion_rate >= network.completionRate ? 'cell-best' : 'cell-worst',
+                  },
+                  {
+                    label: 'Average wait',
+                    branch: formatSeconds(scopedRow.avg_wait_seconds),
+                    net: formatSeconds(network.avgWaitSeconds),
+                    verdict: scopedRow.avg_wait_seconds <= network.avgWaitSeconds ? 'Shorter than network' : 'Longer than network',
+                    tone: scopedRow.avg_wait_seconds <= network.avgWaitSeconds ? 'cell-best' : 'cell-worst',
+                  },
+                  {
+                    label: '90th percentile wait',
+                    branch: formatSeconds(scopedRow.p90_wait_seconds),
+                    net: '—',
+                    verdict: scopedRow.p90_wait_seconds <= WAIT_TARGET_SECONDS ? 'Within 15-min target' : 'Above 15-min target',
+                    tone: scopedRow.p90_wait_seconds <= WAIT_TARGET_SECONDS ? 'cell-best' : 'cell-worst',
+                  },
+                  {
+                    label: 'Average service time',
+                    branch: formatSeconds(scopedRow.avg_service_seconds),
+                    net: '—',
+                    verdict: `Peak hour ${scopedRow.peak_hour || '—'}`,
+                    tone: '',
+                  },
+                ].map((m) => (
+                  <tr key={m.label}>
+                    <td>
+                      <strong>{m.label}</strong>
+                    </td>
+                    <td className="col-right">{m.branch}</td>
+                    <td className="col-right">{m.net}</td>
+                    <td className={m.tone}>{m.verdict}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Findings & recommendations */}
+      {(hasGlobalAccess || selectedBranch) && (
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Findings &amp; Recommendations</h2>
+              <p>
+                Based on waiting times, completion rates and connectivity for {selectedBranch ? selectedBranch.name : 'all branches'} ·{' '}
+                {periodLabel}
+              </p>
+            </div>
+            {!loading && findings.length > 0 && (
+              <Badge variant="gray" size="sm">{`${findings.length} item${findings.length === 1 ? '' : 's'}`}</Badge>
+            )}
+          </div>
+          {loading ? (
+            <TableSkeleton rows={3} cols={1} />
+          ) : (
+            <FindingsList
+              findings={findings}
+              emptyText="No service issues found for this period: waiting times, completion rates and connectivity are within standards."
+              onOpenBranch={selectedBranch ? undefined : (id) => onChangeSelectedBranch(id)}
+            />
           )}
         </section>
       )}
 
-      {/* Clean 2-Column Operational Analytics Grid */}
-      <div className="dashboard-bento">
-        <div className="bento-col">
-          {/* Daily Ticket Volume Trend */}
-          <section className="panel">
-            <div className="panel-heading">
-              <div>
-                <h2>Daily Ticket Volume</h2>
-                <p>Printed and served ticket trend over the selected date range</p>
-              </div>
-              <div className="chart-legend">
-                <span className="legend-item">
-                  <span className="legend-swatch" style={{ background: 'var(--chart-issued)' }} />
-                  Printed
-                </span>
-                <span className="legend-item">
-                  <span className="legend-swatch" style={{ background: 'var(--chart-completed)' }} />
-                  Served
-                </span>
-              </div>
+      {/* Outcomes, departments, counters */}
+      <div className="viz-grid-3">
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Ticket Outcomes</h2>
+              <p>What happened to printed tickets</p>
             </div>
-
-            <div className="chart-panel-body">
-              {loading ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 0' }}>
-                  <Skeleton height="175px" borderRadius="10px" />
-                  <Skeleton height="14px" width="40%" />
-                </div>
-              ) : trendChart.coords.length === 0 ? (
-                <EmptyState
-                  icon={<BarChart3 size={22} />}
-                  title="No daily volume data in range"
-                  text="Select a broader date range to view daily ticket volume trends."
-                  compact
-                />
-              ) : (
-                <div className="trend-chart-wrap">
-                  <svg
-                    className="trend-chart-svg"
-                    viewBox={`0 0 ${trendChart.width} ${trendChart.height}`}
-                    role="img"
-                    aria-label="Daily ticket volume trend"
-                  >
-                    <defs>
-                      <linearGradient id="analyticsAreaFill" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopOpacity="0.22" style={{ stopColor: 'var(--chart-issued)' }} />
-                        <stop offset="100%" stopOpacity="0.01" style={{ stopColor: 'var(--chart-issued)' }} />
-                      </linearGradient>
-                    </defs>
-
-                    {trendChart.yTicks.map((tick) => {
-                      const y =
-                        trendChart.padTop +
-                        trendChart.plotH -
-                        (tick / trendChart.yMax) * trendChart.plotH;
-                      return (
-                        <g key={tick}>
-                          <line
-                            x1={trendChart.padLeft}
-                            y1={y}
-                            x2={trendChart.width - trendChart.padRight}
-                            y2={y}
-                            strokeDasharray={tick === 0 ? undefined : '4 4'}
-                            style={{ stroke: tick === 0 ? 'var(--chart-grid-strong)' : 'var(--chart-grid)' }}
-                          />
-                          <text
-                            x={trendChart.padLeft - 8}
-                            y={y + 4}
-                            textAnchor="end"
-                            fontSize="10.5"
-                            style={{ fill: 'var(--chart-label)' }}
-                          >
-                            {tick}
-                          </text>
-                        </g>
-                      );
-                    })}
-
-                    {trendChart.areaIssued && (
-                      <path d={trendChart.areaIssued} fill="url(#analyticsAreaFill)" />
-                    )}
-
-                    {trendChart.lineIssued && (
-                      <path
-                        d={trendChart.lineIssued}
-                        fill="none"
-                        strokeWidth="2.25"
-                        strokeLinecap="round"
-                        style={{ stroke: 'var(--chart-issued)' }}
-                      />
-                    )}
-
-                    {trendChart.lineCompleted && (
-                      <path
-                        d={trendChart.lineCompleted}
-                        fill="none"
-                        strokeWidth="2"
-                        strokeDasharray="5 4"
-                        strokeLinecap="round"
-                        style={{ stroke: 'var(--chart-completed)' }}
-                      />
-                    )}
-
-                    {trendChart.coords.map((pt, i) => {
-                      const showLabel = trendChart.coords.length <= 8 || i % 2 === 0 || i === trendChart.coords.length - 1;
-                      return (
-                        <g key={pt.label}>
-                          <circle cx={pt.x} cy={pt.yIssued} r="3.2" strokeWidth="1.5" style={{ fill: 'var(--chart-issued)', stroke: 'var(--chart-point-ring)' }}>
-                            <title>{`${pt.label}: ${pt.issued} printed, ${pt.completed} served, avg wait ${formatSeconds(pt.avgWait)}`}</title>
-                          </circle>
-                          <circle cx={pt.x} cy={pt.yCompleted} r="2.6" strokeWidth="1.4" style={{ fill: 'var(--chart-completed)', stroke: 'var(--chart-point-ring)' }} />
-                          {showLabel && (
-                            <text
-                              x={pt.x}
-                              y={trendChart.height - 8}
-                              textAnchor="middle"
-                              fontSize="10.5"
-                              style={{ fill: 'var(--chart-label)' }}
-                            >
-                              {pt.label}
-                            </text>
-                          )}
-                        </g>
-                      );
-                    })}
-                  </svg>
-                </div>
-              )}
-            </div>
-          </section>
-
-          {/* Department Workload (only shown when department breakdown data is present or loading) */}
-          {(loading || departmentWorkload.length > 0) && (
-            <section className="panel">
-              <div className="panel-heading">
-                <div>
-                  <h2>Department Workload</h2>
-                  <p>Share of ticket volume by service department</p>
-                </div>
-                <Layers size={16} className="text-muted" />
-              </div>
-
-              {loading ? (
-                <TableSkeleton rows={3} cols={2} />
-              ) : (
-                <div className="hbar-list">
-                  {departmentWorkload.slice(0, 8).map((dept) => (
-                    <div className="hbar-row hbar-row-wide" key={`${dept.branch_id}-${dept.department_id}`}>
-                      <span className="hbar-label" title={`${dept.department_name} (${dept.branch_name})`}>
-                        {dept.department_name}
-                      </span>
-                      <div className="hbar-track">
-                        <div
-                          className="hbar-fill sky"
-                          style={{ width: `${Math.min(100, Math.max(4, dept.workload_percentage))}%` }}
-                        />
-                      </div>
-                      <span className="hbar-value">{dept.workload_percentage}% ({dept.total_issued})</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
-        </div>
-
-        {/* Right Analytics Column */}
-        <div className="bento-col">
-          {/* Ticket Outcomes */}
-          <section className="panel">
-            <div className="panel-heading">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <BarChart3 size={16} style={{ color: 'var(--accent-primary)' }} />
-                <h2>Ticket Outcomes</h2>
-              </div>
-              <span className="record-count">{disposition.total} PRINTED</span>
-            </div>
-
-            <div className="hbar-list">
-              {disposition.items.map((item) => {
-                const widthPct = item.count > 0 ? Math.max(6, Math.round((item.count / disposition.max) * 100)) : 0;
-                return (
-                  <div className="hbar-row" key={item.label}>
-                    <span className="hbar-label">{item.label === 'Completed' ? 'Served' : item.label}</span>
-                    <div className="hbar-track">
-                      <div className={`hbar-fill ${item.tone}`} style={{ width: `${widthPct}%` }} />
-                    </div>
-                    <span className="hbar-value">{item.count}</span>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Top Counter Output */}
-          <section className="panel">
-            <div className="panel-heading">
-              <div>
-                <h2>Top Counter Output</h2>
-                <p>Highest-volume service counters in range</p>
-              </div>
-              <Monitor size={16} className="text-muted" />
-            </div>
-
+          </div>
+          <div className="panel-body">
             {loading ? (
-              <TableSkeleton rows={4} cols={2} />
-            ) : topCounters.length === 0 ? (
-              <EmptyState
-                icon={<Monitor size={22} />}
-                title="No counter activity yet"
-                text="Counter service totals appear once operators serve tickets."
-                compact
-              />
+              <Skeleton height="150px" borderRadius="8px" />
             ) : (
-              <div className="settings-table-wrap">
-                {topCounters.map((c) => (
-                  <div className="setting-row" key={c.counter_id}>
-                    <div>
-                      <strong>#{c.counter_number} · {c.counter_name}</strong>
-                      <span>{c.branch_name}</span>
-                    </div>
-                    <div style={{ textAlign: 'right' }}>
-                      <strong style={{ color: 'var(--accent-primary)' }}>{c.tickets_served} served</strong>
-                      <span className="mono">{formatSeconds(c.avg_service_seconds)} avg</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <DonutChart
+                segments={outcomeSegments}
+                centerValue={(summary?.total_issued ?? 0).toLocaleString('en-US')}
+                centerLabel="printed"
+                size={132}
+                ariaLabel="Ticket outcomes"
+              />
             )}
-          </section>
-        </div>
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Department Workload</h2>
+              <p>Tickets printed per service department</p>
+            </div>
+          </div>
+          <div className="panel-body">
+            {loading ? (
+              <TableSkeleton rows={3} cols={2} />
+            ) : (
+              <BarList
+                rows={departmentWorkload.filter((d) => d.total_issued > 0).slice(0, 8).map((d) => ({
+                  key: `${d.branch_id}-${d.department_id}`,
+                  label: d.department_name,
+                  sublabel: selectedBranch ? `${d.completion_rate}% served` : d.branch_name,
+                  value: d.total_issued,
+                }))}
+                emptyText="No department activity in this period."
+              />
+            )}
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Counter Output</h2>
+              <p>Tickets served by the busiest counters</p>
+            </div>
+          </div>
+          <div className="panel-body">
+            {loading ? (
+              <TableSkeleton rows={3} cols={2} />
+            ) : (
+              <BarList
+                rows={topCounters.map((c) => ({
+                  key: c.counter_id,
+                  label: `${c.counter_name}`,
+                  sublabel: `${selectedBranch ? c.operator_username || 'Unassigned' : c.branch_name} · ${formatSeconds(c.avg_service_seconds)} avg`,
+                  value: c.tickets_served,
+                  color: 'var(--series-3)',
+                }))}
+                emptyText="No counter activity in this period."
+              />
+            )}
+          </div>
+        </section>
       </div>
 
+      {!hasGlobalAccess && !selectedBranch && (
+        <div className="notice-banner notice-info">
+          <Building2 size={16} />
+          <span>Select one of your branches above to see branch-level findings and its comparison with the network.</span>
+        </div>
+      )}
+
       {inspectedBranch && (
-        <BranchDetailModal
-          branch={inspectedBranch as unknown as BranchMonitoringCard}
-          onClose={() => setInspectedBranch(null)}
-        />
+        <BranchDetailModal branch={inspectedBranch as unknown as BranchMonitoringCard} onClose={() => setInspectedBranch(null)} />
       )}
     </div>
   );

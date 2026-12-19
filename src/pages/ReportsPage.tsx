@@ -46,6 +46,11 @@ import {
   loadAnalyticsSyncHealthHistory,
   logReportExport,
 } from '../lib/data';
+import { addDaysToDateString, formatOperationalDateLabel } from '../lib/operationalDate';
+import { usePreferences, WAIT_TARGET_SECONDS } from '../lib/preferences';
+import { buildBranchFindings } from '../lib/insights';
+import { BarList, ChartLegend, ColumnChart, LineChart } from '../components/charts/Charts';
+import { FindingsList } from '../components/common/FindingsList';
 
 interface ReportsPageProps {
   access: PortalAccess;
@@ -101,7 +106,8 @@ export function ReportsPage({
   onOpenBranchInNewTab,
 }: ReportsPageProps) {
   const [reportType, setReportType] = useState<ReportType>('executive_summary');
-  const [datePreset, setDatePreset] = useState<DatePreset>('last_30_days');
+  const { defaultDateRange } = usePreferences();
+  const [datePreset, setDatePreset] = useState<DatePreset>(defaultDateRange);
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -389,6 +395,111 @@ export function ReportsPage({
 
   const summaryKpi = executiveData?.summary;
 
+  const reportDaily = useMemo(() => {
+    const byDate = new Map((executiveData?.daily_trends ?? []).map((p) => [p.summary_date, p]));
+    const dates: string[] = [];
+    for (let d = computedDateRange.start; d <= computedDateRange.end && dates.length < 400; d = addDaysToDateString(d, 1)) dates.push(d);
+    return {
+      hasData: byDate.size > 0,
+      labels: dates.map((d) => formatOperationalDateLabel(d).replace(/, \d{4}$/, '')),
+      tooltipLabels: dates.map((d) => formatOperationalDateLabel(d)),
+      issued: dates.map((d) => byDate.get(d)?.issued ?? 0),
+      completed: dates.map((d) => byDate.get(d)?.completed ?? 0),
+    };
+  }, [executiveData, computedDateRange]);
+
+  const reportFindings = useMemo(
+    () => (reportType === 'branch_comparison' ? buildBranchFindings(branchComparison, [], `${computedDateRange.start} to ${computedDateRange.end}`) : []),
+    [reportType, branchComparison, computedDateRange]
+  );
+
+  const reportVisual = (() => {
+    if (loading) return null;
+    if (reportType === 'executive_summary' && reportDaily.hasData) {
+      return (
+        <>
+          <ChartLegend items={[{ name: 'Printed', color: 'var(--series-1)' }, { name: 'Served', color: 'var(--series-3)' }]} />
+          <LineChart
+            labels={reportDaily.labels}
+            tooltipLabels={reportDaily.tooltipLabels}
+            height={220}
+            series={[
+              { key: 'issued', name: 'Printed', color: 'var(--series-1)', values: reportDaily.issued },
+              { key: 'completed', name: 'Served', color: 'var(--series-3)', values: reportDaily.completed },
+            ]}
+            ariaLabel="Daily printed and served tickets"
+          />
+        </>
+      );
+    }
+    if (reportType === 'branch_comparison' && branchComparison.length > 0) {
+      const rows = [...branchComparison].sort((a, b) => b.total_issued - a.total_issued);
+      return (
+        <div className="viz-grid-2 even">
+          <div>
+            <div className="panel-subhead">Tickets by branch</div>
+            <ChartLegend
+              items={[
+                { name: 'Printed', color: 'var(--series-1)' },
+                { name: 'Served', color: 'var(--series-3)' },
+                { name: 'Skipped', color: 'var(--series-2)' },
+              ]}
+            />
+            <ColumnChart
+              categories={rows.map((r) => r.branch_name)}
+              height={230}
+              series={[
+                { key: 'issued', name: 'Printed', color: 'var(--series-1)', values: rows.map((r) => r.total_issued) },
+                { key: 'completed', name: 'Served', color: 'var(--series-3)', values: rows.map((r) => r.total_completed) },
+                { key: 'skipped', name: 'Skipped', color: 'var(--series-2)', values: rows.map((r) => r.total_skipped) },
+              ]}
+              ariaLabel="Tickets by branch"
+            />
+          </div>
+          <div>
+            <div className="panel-subhead">Average wait (minutes)</div>
+            <BarList
+              rows={rows
+                .filter((r) => r.total_issued > 0)
+                .sort((a, b) => b.avg_wait_seconds - a.avg_wait_seconds)
+                .map((r) => ({
+                  key: r.branch_id,
+                  label: r.branch_name,
+                  value: Math.round((r.avg_wait_seconds / 60) * 10) / 10,
+                  color: r.avg_wait_seconds > WAIT_TARGET_SECONDS ? 'var(--status-critical)' : 'var(--series-1)',
+                }))}
+              valueFormat={(v) => `${v} min`}
+              reference={{ value: WAIT_TARGET_SECONDS / 60, label: '15-minute service target' }}
+              emptyText="No waiting times recorded."
+            />
+          </div>
+        </div>
+      );
+    }
+    if (reportType === 'department_workload' && departmentWorkload.some((d) => d.total_issued > 0)) {
+      return (
+        <BarList
+          rows={departmentWorkload
+            .filter((d) => d.total_issued > 0)
+            .slice(0, 10)
+            .map((d) => ({ key: `${d.branch_id}-${d.department_id}`, label: d.department_name, sublabel: d.branch_name, value: d.total_issued }))}
+        />
+      );
+    }
+    if (reportType === 'counter_utilization' && counterUtilization.some((c) => c.tickets_served > 0)) {
+      return (
+        <BarList
+          rows={[...counterUtilization]
+            .filter((c) => c.tickets_served > 0)
+            .sort((a, b) => b.tickets_served - a.tickets_served)
+            .slice(0, 10)
+            .map((c) => ({ key: c.counter_id, label: c.counter_name, sublabel: c.branch_name, value: c.tickets_served, color: 'var(--series-3)' }))}
+        />
+      );
+    }
+    return null;
+  })();
+
   return (
     <div className="module-container">
       <PageHeader
@@ -576,6 +687,30 @@ export function ReportsPage({
         />
       </div>
 
+      {reportVisual && (
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Overview</h2>
+              <p>Visual summary of the report below · {computedDateRange.start} to {computedDateRange.end}</p>
+            </div>
+          </div>
+          <div className="panel-body">{reportVisual}</div>
+        </section>
+      )}
+
+      {reportType === 'branch_comparison' && !loading && reportFindings.length > 0 && (
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Findings &amp; Recommendations</h2>
+              <p>Issues identified in this branch comparison and suggested next steps</p>
+            </div>
+          </div>
+          <FindingsList findings={reportFindings} />
+        </section>
+      )}
+
       {/* Main Report Data Table */}
       <section className="panel">
         <div className="panel-heading">
@@ -596,8 +731,8 @@ export function ReportsPage({
           </div>
           <span className="record-count">
             {!selectedBranchId || selectedBranchId === 'all'
-              ? (hasGlobalAccess ? 'ALL BRANCHES' : 'ASSIGNED BRANCHES')
-              : (access.branches.find((b) => b.id === selectedBranchId)?.name ?? 'SELECTED BRANCH')}
+              ? (hasGlobalAccess ? 'All branches' : 'Assigned branches')
+              : (access.branches.find((b) => b.id === selectedBranchId)?.name ?? 'Selected branch')}
           </span>
         </div>
 

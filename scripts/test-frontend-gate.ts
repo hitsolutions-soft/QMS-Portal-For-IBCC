@@ -95,6 +95,17 @@ async function main() {
   assert.ok(inviteFn.includes("item.role === 'super_admin'"), 'admin-invite-user must enforce super_admin role');
   console.log('  ✓ PASS: admin-invite-user Edge Function enforces JWT auth, active profile, and super_admin RBAC');
 
+  // Verify admin-manage-user (create with password / reset password / delete) keeps the same gates
+  const manageIndex = readFileSync(join(process.cwd(), 'supabase', 'functions', 'admin-manage-user', 'index.ts'), 'utf8');
+  const manageHandler = readFileSync(join(process.cwd(), 'supabase', 'functions', 'admin-manage-user', 'handler.ts'), 'utf8');
+  assert.ok(manageIndex.includes('callerClient.auth.getUser()'), 'admin-manage-user must verify caller JWT');
+  assert.ok(manageIndex.includes(".from('profiles').select('is_active')"), 'admin-manage-user must verify caller profile is_active');
+  assert.ok(manageIndex.includes("item.role === 'super_admin'"), 'admin-manage-user must enforce super_admin role');
+  assert.ok(manageHandler.includes('isActiveSuperAdmin(callerId)'), 'admin-manage-user handler must gate every action on an active Super Admin');
+  assert.ok(manageHandler.includes('userId === callerId'), 'admin-manage-user must refuse self-delete and self password reset');
+  assert.ok(!/console\.(log|info|warn|error)\([^)]*password/i.test(manageHandler + manageIndex), 'admin-manage-user must never log passwords');
+  console.log('  ✓ PASS: admin-manage-user Edge Function enforces JWT auth, active Super Admin, self-protection, and no password logging');
+
   // Verify password-only migration structure & reconciled remote migration presence
   const reconciledMigrationPath = join(
     process.cwd(),
