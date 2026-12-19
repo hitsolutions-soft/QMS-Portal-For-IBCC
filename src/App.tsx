@@ -1,10 +1,11 @@
+import ibccLogo from './assets/ibcc-logo.png';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle, ArrowUpRight,
-  KeyRound, LockKeyhole, RefreshCw, Shield, ShieldCheck, Eye, EyeOff,
+  LockKeyhole, RefreshCw, Shield, ShieldCheck, Eye, EyeOff,
 } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
-import { loadPortalAccess, loadRecentAuditLogs, loadPortalUsers } from './lib/data';
+import { loadMyDisplayName, loadPortalAccess, loadRecentAuditLogs, loadPortalUsers } from './lib/data';
 import {
   DEV_BYPASS_PORTAL_ACCESS,
   isDevAuthBypassEnabled,
@@ -21,12 +22,13 @@ import { getPreferences, usePreferences } from './lib/preferences';
 
 // Components & Modals
 import { Sidebar } from './components/layout/Sidebar';
-import { Topbar } from './components/layout/Topbar';
+import { PAGE_TITLES, Topbar } from './components/layout/Topbar';
 import { BranchModal } from './components/modals/BranchModal';
 import { AddUserModal } from './components/modals/AddUserModal';
 import { ChangePasswordModal } from './components/modals/ChangePasswordModal';
 import { UserDetailModal } from './components/modals/UserDetailModal';
 import { AuditDetailModal } from './components/modals/AuditDetailModal';
+import { PrintHeader } from './components/common/PrintHeader';
 
 // Primary Pages
 import { ExecutiveDashboard } from './pages/ExecutiveDashboard';
@@ -303,20 +305,17 @@ function LoginScreen({ error, onClearError }: { error: string; onClearError: () 
   return (
     <div className="login-layout">
       <section className="login-story">
-        <div className="brand-lockup"><div className="brand-mark"><ShieldCheck size={25} /></div><span>HITZ <b>QMS</b></span></div>
         <div className="story-content">
+          <img className="login-logo" src={ibccLogo} alt="Inter Boards Coordination Commission logo" width={112} height={112} />
+          <p className="login-org">IBCC</p>
           <p className="eyebrow">CENTRAL OPERATIONS &amp; GOVERNANCE</p>
           <h1>One command view.<br /><span>Every branch.</span></h1>
         </div>
-        <div className="story-footer">PRIVATE MANAGEMENT SYSTEM <span>•</span> AUTHORIZED USERS ONLY</div>
       </section>
       <section className="login-panel">
-        <div className="login-panel-top"><span>HEAD OFFICE PORTAL</span><span className="secure-label"><LockKeyhole size={13} /> SECURE ACCESS</span></div>
         <form className="login-form" onSubmit={submit}>
-          <div className="form-icon"><KeyRound size={22} /></div>
-          <p className="eyebrow">WELCOME BACK</p>
-          <h2>Sign in to continue</h2>
-          <p className="muted">Use your invitation-provisioned account credentials to access the portal.</p>
+          <img className="login-logo-compact" src={ibccLogo} alt="" width={64} height={64} />
+          <h2>Sign in</h2>
           <label htmlFor="email">Work Email</label>
           <input
             id="email"
@@ -361,13 +360,8 @@ function LoginScreen({ error, onClearError }: { error: string; onClearError: () 
             </button>
           </div>
           {(localError || error) && <div className="inline-error"><AlertCircle size={16} /><span>{localError || error}</span></div>}
-          <button className="button button-primary login-submit" disabled={busy} type="submit">{busy ? <><RefreshCw className="spin" size={16} /> Verifying…</> : <>Sign in securely <ArrowUpRight size={17} /></>}</button>
-          <div className="login-footnote">
-            <ShieldCheck size={16} />{' '}
-            Authenticated via registered email and password with active-account and RLS enforcement.
-          </div>
+          <button className="button button-primary login-submit" disabled={busy} type="submit">{busy ? <><RefreshCw className="spin" size={16} /> Verifying…</> : <>Sign in <ArrowUpRight size={17} /></>}</button>
         </form>
-        <div className="login-panel-bottom"><span>Access is monitored and recorded.</span><span>QMS HO · v0.1.0-complete</span></div>
       </section>
     </div>
   );
@@ -410,6 +404,18 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
   const [branchToEdit, setBranchToEdit] = useState<Branch | null>(null);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [profileName, setProfileName] = useState<string | null>(null);
+
+  // The profile holds the user's chosen name; the session copy can be missing or out of date.
+  useEffect(() => {
+    let active = true;
+    void loadMyDisplayName(session.user.id).then((name) => {
+      if (active) setProfileName(name);
+    });
+    return () => {
+      active = false;
+    };
+  }, [session.user.id]);
   const [selectedUser, setSelectedUser] = useState<PortalUser | null>(null);
   const [selectedLog, setSelectedLog] = useState<AuditLog | null>(null);
 
@@ -555,7 +561,8 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
 
   const hasGlobalAccess = (access?.globalRoles.length ?? 0) > 0;
   const canViewReports = hasGlobalAccess || roles.includes('branch_manager');
-  const displayName = session.user.user_metadata?.display_name || session.user.email?.split('@')[0] || 'Portal User';
+  const displayName =
+    profileName || session.user.user_metadata?.display_name || session.user.email?.split('@')[0] || 'Portal User';
   const primaryRole = roles[0] ? roleLabels[roles[0]] : 'No role assigned';
   const mustChangePassword = session.user.user_metadata?.must_change_password === true;
 
@@ -568,8 +575,8 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
   useEffect(() => {
     if (typeof document === 'undefined') return;
     document.title = selectedBranch
-      ? `${selectedBranch.name} (${selectedBranch.code}) · HITZ QMS`
-      : 'HITZ QMS — Head Office Portal';
+      ? `${selectedBranch.name} (${selectedBranch.code}) · IBCC Head Office`
+      : 'IBCC — Head Office Portal';
   }, [selectedBranch]);
 
   // Guard role-restricted routes if accessed directly via query string
@@ -643,6 +650,11 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
         />
 
         <div className="page-content">
+          <PrintHeader
+            pageTitle={PAGE_TITLES[effectivePage]?.label ?? 'Portal'}
+            printedBy={displayName}
+            role={primaryRole}
+          />
           {dataError && (
             <div className="data-error">
               <AlertCircle size={17} />
@@ -813,6 +825,11 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
         email={session.user.email ?? ''}
         required={mustChangePassword}
         onSignOut={onSignOut}
+        displayName={displayName}
+        onNameSaved={(name) => {
+          setProfileName(name);
+          void refresh();
+        }}
       />
 
       {access && (

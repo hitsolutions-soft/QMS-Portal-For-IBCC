@@ -28,7 +28,10 @@ export function containsSensitivePii(text: string): boolean {
 
 export const PUBLIC_DICT = {
   en: {
-    brandTitle: 'QMS Public Services',
+    brandTitle: 'Inter Boards Coordination Commission',
+    brandShort: 'IBCC',
+    orgFooter: 'Inter Boards Coordination Commission (IBCC), Government of Pakistan',
+    logoAlt: 'IBCC logo',
     brandSubtitle: 'Live Queue Tracking & Citizen Feedback',
     homeNav: 'Home',
     langSwitch: 'اردو',
@@ -155,7 +158,10 @@ export const PUBLIC_DICT = {
     notFoundBody: 'The public service page you requested does not exist.',
   },
   ur: {
-    brandTitle: 'کیو ایم ایس عوامی خدمات',
+    brandTitle: 'انٹر بورڈز کوآرڈینیشن کمیشن',
+    brandShort: 'آئی بی سی سی',
+    orgFooter: 'انٹر بورڈز کوآرڈینیشن کمیشن (آئی بی سی سی)، حکومتِ پاکستان',
+    logoAlt: 'آئی بی سی سی لوگو',
     brandSubtitle: 'لائیو قطار ٹریکنگ اور شہری رائے',
     homeNav: 'ہوم',
     langSwitch: 'English',

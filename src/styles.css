@@ -7242,3 +7242,168 @@ td strong, th {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   LOGIN — IBCC BRANDING
+   Left: IBCC logo and statement on the commission's green. Right: sign-in only.
+   ========================================================================== */
+.login-story {
+  justify-content: center;
+  background: #0b4f37;
+}
+
+.login-story .story-content {
+  padding: 0;
+}
+
+.login-logo {
+  display: block;
+  width: 112px;
+  height: 112px;
+  margin-bottom: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 3px solid rgba(255, 255, 255, 0.85);
+  object-fit: contain;
+}
+
+.login-org {
+  margin: 0 0 18px;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #ffffff;
+}
+
+.login-story .eyebrow {
+  color: #b9e4cf;
+}
+
+.login-story .story-content h1 span {
+  color: #b9e4cf;
+}
+
+.login-form h2 {
+  margin-bottom: 22px;
+}
+
+.login-logo-compact {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .login-logo-compact {
+    display: block;
+    width: 64px;
+    height: 64px;
+    margin: 0 0 18px;
+    border-radius: 50%;
+    object-fit: contain;
+  }
+}
+
+/* My Account: name and password sections */
+.account-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.account-section-hint {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.account-name-form {
+  padding-bottom: 18px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.account-name-row {
+  display: flex;
+  gap: 8px;
+}
+
+.account-name-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-name-row .button {
+  white-space: nowrap;
+}
+
+/* Printed / PDF letterhead: IBCC logo, commission name, page, and who printed it. */
+.print-letterhead {
+  display: none;
+}
+
+@media print {
+  .print-letterhead {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 18px;
+    padding-bottom: 12px;
+    border-bottom: 2px solid #0b4f37;
+    color: #0f172a;
+    break-inside: avoid;
+  }
+
+  .print-letterhead img {
+    width: 64px;
+    height: 64px;
+    object-fit: contain;
+  }
+
+  .print-letterhead-org {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+  }
+
+  .print-letterhead-org strong {
+    font-size: 16px;
+    color: #0b4f37;
+  }
+
+  .print-letterhead-org span,
+  .print-letterhead-meta span {
+    font-size: 11px;
+    color: #334155;
+  }
+
+  .print-letterhead-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    text-align: right;
+  }
+
+  .print-header {
+    border-bottom: 1px solid #cbd5e1 !important;
+  }
+
+  .app-shell .modal-overlay,
+  .app-shell .toast-container {
+    display: none !important;
+  }
+}
+
+.login-layout .login-submit {
+  background: #0b4f37;
+  border-color: #0b4f37;
+}
+
+.login-layout .login-submit:hover:not(:disabled) {
+  background: #083d2b;
+  border-color: #083d2b;
+}

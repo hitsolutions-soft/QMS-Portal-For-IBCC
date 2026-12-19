@@ -25,7 +25,7 @@ interface TopbarProps {
   onOpenAccount: () => void;
 }
 
-const pageTitles: Record<PageId, { label: string; section: string }> = {
+export const PAGE_TITLES: Record<PageId, { label: string; section: string }> = {
   dashboard: { label: 'Dashboard', section: 'Dashboards & Reports' },
   branches: { label: 'Branches', section: 'Dashboards & Reports' },
   reports: { label: 'Reports', section: 'Dashboards & Reports' },
@@ -63,7 +63,7 @@ export function Topbar({
   primaryRole,
   onOpenAccount,
 }: TopbarProps) {
-  const current = pageTitles[activePage] || { label: 'Portal', section: 'QMS' };
+  const current = PAGE_TITLES[activePage] || { label: 'Portal', section: 'QMS' };
   const nextThemeLabel = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
   const fullscreenLabel = isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen';
   const collapseLabel = sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar';
@@ -161,8 +161,8 @@ export function Topbar({
           type="button"
           className="topbar-account"
           onClick={onOpenAccount}
-          title={`${displayName} (${primaryRole}) · Change password`}
-          aria-label={`${displayName}, ${primaryRole}. Change password`}
+          title={`${displayName} (${primaryRole}) · My account: name and password`}
+          aria-label={`${displayName}, ${primaryRole}. My account: change name or password`}
         >
           <div className="avatar avatar-small" aria-hidden="true">
             {getInitials(displayName)}
