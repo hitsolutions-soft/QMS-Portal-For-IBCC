@@ -523,7 +523,7 @@ export function ReportsPage({
 
       {/* Print-Only Header */}
       <div className="print-header">
-        <h1>HITZ QMS HEAD OFFICE — OFFICIAL OPERATIONAL REPORT</h1>
+        <h1>Official Operational Report</h1>
         <p>
           <strong>Report:</strong> {reportType.toUpperCase()} | <strong>Date Scope:</strong> {computedDateRange.start} to {computedDateRange.end}
         </p>

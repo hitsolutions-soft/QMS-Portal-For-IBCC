@@ -1292,6 +1292,88 @@ body {
   }
 }
 
+/* ── IBCC branding ───────────────────────────────────────────────── */
+.pub-brand-logo {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  object-fit: contain;
+}
+
+.pub-brand-short {
+  display: none;
+}
+
+.pub-hero-logo {
+  display: block;
+  width: 84px;
+  height: 84px;
+  margin: 0 auto 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 4px var(--pub-teal-bg), 0 6px 18px -10px rgba(15, 23, 42, 0.35);
+  object-fit: contain;
+}
+
+.pub-hero-org {
+  margin: 0 0 10px;
+  font-size: clamp(15px, 3.8vw, 17px);
+  font-weight: 600;
+  color: var(--pub-teal-dark);
+}
+
+.pub-footer-org {
+  margin-bottom: 4px !important;
+  font-weight: 500;
+}
+
+.pub-footer-org a {
+  color: var(--pub-teal-dark);
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .pub-footer-org a:hover {
+    text-decoration: underline;
+  }
+}
+
+/* Phones: the full name does not fit beside the buttons, so show "IBCC" and keep the subtitle. */
+@media (max-width: 560px) {
+  .pub-brand-full {
+    display: none;
+  }
+
+  .pub-brand-short {
+    display: inline;
+  }
+
+  .pub-brand-logo {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+/* Nastaliq has tall ascenders and deep descenders: give Urdu headings room so lines never overlap. */
+.pub-rtl h1,
+.pub-rtl h2,
+.pub-rtl h3 {
+  line-height: 1.8;
+}
+
+.pub-rtl .pub-eyebrow {
+  display: block;
+  margin-bottom: 10px;
+  letter-spacing: 0;
+}
+
+.pub-rtl .pub-hero-sub {
+  line-height: 2;
+}
+
 /* ── Motion ───────────────────────────────────────────────────────────
    Short, one-time entrance effects plus a few live signals. Only opacity and
    transform are animated, so they stay smooth on low-end phones. Everything is
@@ -1534,9 +1616,12 @@ body {
 
 /* Small phones: keep the header on one line. */
 @media (max-width: 420px) {
-  .pub-brand-copy span,
   .pub-nav-label {
     display: none;
+  }
+
+  .pub-brand-copy > span {
+    font-size: 11px;
   }
 
   .pub-nav-pill {

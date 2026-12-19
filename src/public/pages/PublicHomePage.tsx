@@ -1,4 +1,5 @@
 import { ArrowRight, MessageSquareHeart, QrCode, ShieldCheck } from 'lucide-react';
+import ibccLogo from '../../assets/ibcc-logo.png';
 import { PUBLIC_DICT } from '../i18n';
 import type { PublicLang } from '../types';
 
@@ -18,6 +19,8 @@ export function PublicHomePage({
   return (
     <div className="pub-home">
       <section className="pub-hero">
+        <img className="pub-hero-logo" src={ibccLogo} alt={t.logoAlt} width={84} height={84} />
+        <p className="pub-hero-org">{t.brandTitle} ({t.brandShort})</p>
         <span className="pub-eyebrow">{t.homeEyebrow}</span>
         <h1>{t.homeHeading}</h1>
         <p className="pub-hero-sub">{t.homeSubheading}</p>

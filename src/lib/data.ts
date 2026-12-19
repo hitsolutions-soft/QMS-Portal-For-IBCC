@@ -275,6 +275,25 @@ export async function changeOwnPassword(email: string, currentPassword: string, 
   if (error) throw new Error(error.message || 'The password could not be changed.');
 }
 
+/** Sets the signed-in user's own display name (profile, System Logs, printed reports). */
+export async function updateMyDisplayName(displayName: string): Promise<string> {
+  if (!supabase) throw new Error('Supabase is not configured.');
+  const { data, error } = await supabase.rpc('update_my_display_name', { p_display_name: displayName });
+  if (error) throw new Error(error.message || 'Your name could not be saved.');
+  const saved = (data as { display_name?: string } | null)?.display_name ?? displayName.trim();
+  // Keep the session copy in step so the top bar and sidebar update straight away.
+  await supabase.auth.updateUser({ data: { display_name: saved } });
+  return saved;
+}
+
+/** The signed-in user's own name as stored in their profile. */
+export async function loadMyDisplayName(userId: string): Promise<string | null> {
+  if (!supabase) return null;
+  const { data } = await supabase.from('profiles').select('display_name').eq('id', userId).maybeSingle();
+  const name = (data as { display_name?: string } | null)?.display_name?.trim();
+  return name || null;
+}
+
 // ============================================================================
 // PHASE 04 — LIVE MONITORING & OPERATIONS DATA LOADERS
 // ============================================================================
