@@ -42,6 +42,10 @@ import {
   loadAnalyticsCounterUtilization,
 } from '../lib/data';
 import { canManageBranches } from '../lib/permissions';
+import { usePreferences } from '../lib/preferences';
+import { buildBranchFindings } from '../lib/insights';
+import { LineChart, ColumnChart, DonutChart, ChartLegend, StackedBar } from '../components/charts/Charts';
+import { FindingsList } from '../components/common/FindingsList';
 import { supabase } from '../lib/supabase';
 import { StatCard } from '../components/common/StatCard';
 import { Badge } from '../components/common/Badge';
@@ -96,8 +100,6 @@ const EMPTY_EXECUTIVE_METRICS: ExecutiveMetrics = {
 const BRANCH_HEARTBEAT_WINDOW_LABEL = '45 s';
 /** Connectivity cards are re-read on this cadence so silent (stopped) branches flip offline. */
 const TELEMETRY_POLL_MS = 15_000;
-/** Safety-net full refresh for the live (today) view. */
-const LIVE_FULL_REFRESH_MS = 60_000;
 /** Realtime bursts (e.g. a 100-event sync batch) are coalesced into one refresh. */
 const REALTIME_COALESCE_MS = 750;
 
@@ -132,19 +134,6 @@ function formatDuration(sec: number | null | undefined): string {
   const s = Math.round(sec % 60);
   if (m === 0) return `${s}s`;
   return `${m}m ${s}s`;
-}
-
-function buildSmoothPath(points: Array<{ x: number; y: number }>): string {
-  if (points.length === 0) return '';
-  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
-  let d = `M ${points[0].x} ${points[0].y}`;
-  for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[i];
-    const p1 = points[i + 1];
-    const midX = (p0.x + p1.x) / 2;
-    d += ` C ${midX} ${p0.y}, ${midX} ${p1.y}, ${p1.x} ${p1.y}`;
-  }
-  return d;
 }
 
 function formatEventTitle(eventType: string): string {
@@ -216,6 +205,9 @@ export function ExecutiveDashboard({
   const [dashboardError, setDashboardError] = useState('');
   const [, setLastUpdated] = useState<Date>(new Date());
   const [realtimeActive, setRealtimeActive] = useState(false);
+  const [networkTrend, setNetworkTrend] = useState<AnalyticsExecutivePayload | null>(null);
+  const { dashboardRefreshSeconds } = usePreferences();
+  const liveRefreshMs = dashboardRefreshSeconds * 1000;
 
   const isMountedRef = useRef(true);
   const selectedBranch: Branch | null = useMemo(
@@ -241,6 +233,7 @@ export function ExecutiveDashboard({
       setBranchCards([]);
       setTodayComparison([]);
       setBranchAnalytics(null);
+      setNetworkTrend(null);
       setCounterUtilization([]);
       setCounters([]);
       setRecentEvents([]);
@@ -263,15 +256,17 @@ export function ExecutiveDashboard({
     try {
       if (!selectedBranchId) {
         // Level 1: All Branches Dashboard — today's (Asia/Karachi) live data
-        const [m, b, cmp] = await Promise.all([
+        const [m, b, cmp, trend] = await Promise.all([
           loadExecutiveMetrics(undefined, viewDate),
           loadBranchMonitoringCards(),
           loadAnalyticsBranchComparison(viewDate, viewDate),
+          loadAnalyticsExecutiveSummary(undefined, getKarachiDateOffsetString(13, viewDate), viewDate),
         ]);
         if (isCurrent()) {
           setMetrics(m);
           setBranchCards(b);
           setTodayComparison(cmp);
+          setNetworkTrend(trend);
           setBranchAnalytics(null);
           setCounterUtilization([]);
           setCounters([]);
@@ -417,10 +412,10 @@ export function ExecutiveDashboard({
     const telemetryInterval = setInterval(() => {
       void refreshTelemetryRef.current();
     }, TELEMETRY_POLL_MS);
-    const fullInterval = isLiveView
+    const fullInterval = isLiveView && liveRefreshMs > 0
       ? setInterval(() => {
           void requestRefreshRef.current(true);
-        }, LIVE_FULL_REFRESH_MS)
+        }, liveRefreshMs)
       : undefined;
 
     return () => {
@@ -431,7 +426,7 @@ export function ExecutiveDashboard({
       if (fullInterval) clearInterval(fullInterval);
       if (supabase) void supabase.removeChannel(channel);
     };
-  }, [isDevBypass, selectedBranchId, trendDays, viewDate, isLiveView]);
+  }, [isDevBypass, selectedBranchId, trendDays, viewDate, isLiveView, liveRefreshMs]);
 
   // All Branches ranked rows (dynamic, never hard-coded)
   const rankedBranches = useMemo(() => {
@@ -529,49 +524,23 @@ export function ExecutiveDashboard({
     return rows;
   }, [counters, counterUtilization]);
 
-  // Smooth SVG trend chart for Individual Branch Analytics View
-  const trendChart = useMemo(() => {
-    const width = 620;
-    const height = 225;
-    const padLeft = 40;
-    const padRight = 22;
-    const padTop = 18;
-    const padBottom = 34;
-    const plotW = width - padLeft - padRight;
-    const plotH = height - padTop - padBottom;
-
-    const raw = branchAnalytics?.daily_trends ?? [];
-    const series = raw.slice(-14);
-    const maxVal = Math.max(4, ...series.map((p) => Math.max(p.issued, p.completed)));
-    const yMax = Math.ceil(maxVal / 4) * 4;
-    const yTicks = [0, Math.round(yMax * 0.25), Math.round(yMax * 0.5), Math.round(yMax * 0.75), yMax];
-
-    const coords = series.map((pt, idx) => {
-      const x =
-        series.length === 1
-          ? padLeft + plotW / 2
-          : padLeft + (idx / (series.length - 1)) * plotW;
-      return {
-        label: pt.summary_date.slice(5),
-        fullDate: pt.summary_date,
-        issued: pt.issued,
-        completed: pt.completed,
-        x,
-        yIssued: padTop + plotH - (pt.issued / yMax) * plotH,
-        yCompleted: padTop + plotH - (pt.completed / yMax) * plotH,
-      };
-    });
-
-    const lineIssued = buildSmoothPath(coords.map((c) => ({ x: c.x, y: c.yIssued })));
-    const lineCompleted = buildSmoothPath(coords.map((c) => ({ x: c.x, y: c.yCompleted })));
-    const baselineY = padTop + plotH;
-    const areaIssued =
-      coords.length > 1
-        ? `${lineIssued} L ${coords[coords.length - 1].x} ${baselineY} L ${coords[0].x} ${baselineY} Z`
-        : '';
-
-    return { width, height, padLeft, padRight, padTop, plotH, yMax, yTicks, coords, lineIssued, lineCompleted, areaIssued };
-  }, [branchAnalytics]);
+  // Daily trend series for the selected branch (or the network on the All Branches view).
+  // Days without a summary are shown as zero so the time axis stays evenly spaced.
+  const trendSeries = useMemo(() => {
+    const raw = (selectedBranchId ? branchAnalytics : networkTrend)?.daily_trends ?? [];
+    const byDate = new Map(raw.map((p) => [p.summary_date, p]));
+    const days = selectedBranchId ? trendDays : 14;
+    const dates = Array.from({ length: days }, (_, i) => getKarachiDateOffsetString(days - 1 - i, viewDate));
+    const pick = (d: string, k: 'issued' | 'completed' | 'skipped') => byDate.get(d)?.[k] ?? 0;
+    return {
+      hasData: raw.length > 0,
+      labels: dates.map((d) => formatOperationalDateLabel(d).replace(/, \d{4}$/, '')),
+      tooltipLabels: dates.map((d) => formatOperationalDateLabel(d)),
+      issued: dates.map((d) => pick(d, 'issued')),
+      completed: dates.map((d) => pick(d, 'completed')),
+      skipped: dates.map((d) => pick(d, 'skipped')),
+    };
+  }, [branchAnalytics, networkTrend, selectedBranchId, trendDays, viewDate]);
 
   const registeredCount = access.branches.length;
   const activeRegistrySummary = useMemo(() => {
@@ -611,6 +580,26 @@ export function ExecutiveDashboard({
     (metrics?.avg_wait_seconds ?? 0) > 0
       ? metrics?.avg_wait_seconds
       : branchSummary?.avg_wait_seconds;
+
+  const attentionFindings = useMemo(
+    () =>
+      buildBranchFindings(todayComparison, branchCards, 'today', true).filter((f) => f.severity !== 'good' && f.severity !== 'info'),
+    [todayComparison, branchCards]
+  );
+
+  const todaySplit = useMemo(() => {
+    const issued = metrics?.issued_today ?? 0;
+    const served = metrics?.completed_today ?? 0;
+    const skipped = metrics?.skipped_today ?? 0;
+    const inQueue = (metrics?.waiting_tickets ?? 0) + (metrics?.serving_tickets ?? 0);
+    const other = Math.max(0, issued - served - skipped - inQueue);
+    return [
+      { key: 'served', label: 'Served', value: served, color: 'var(--series-3)' },
+      { key: 'queue', label: 'Waiting / at counter', value: inQueue, color: 'var(--series-1)' },
+      { key: 'skipped', label: 'Skipped', value: skipped, color: 'var(--series-2)' },
+      { key: 'other', label: 'Held / other', value: other, color: 'var(--viz-neutral)' },
+    ];
+  }, [metrics]);
 
   // Shared compact Branch Selector rendered inside the Dashboard header
   const headerBranchSelector = (
@@ -709,7 +698,7 @@ export function ExecutiveDashboard({
                     : 'var(--amber-dot)',
                 }}
               />
-              <span>{!isLiveView ? 'HISTORICAL' : realtimeActive ? 'LIVE' : 'UPDATING'}</span>
+              <span>{!isLiveView ? 'Historical' : realtimeActive ? 'Live' : 'Updating'}</span>
             </div>
             <span className="dashboard-meta-item">
               Last Heartbeat / Sync: <strong>{formatSyncTimestamp(selectedLastContact)}</strong>
@@ -856,25 +845,18 @@ export function ExecutiveDashboard({
                     Printed and served tickets at {selectedBranch.name} ({trendStartDate} to {karachiDate}, PKT)
                   </p>
                 </div>
-                <div className="chart-legend">
-                  <span className="legend-item">
-                    <span className="legend-swatch" style={{ background: 'var(--chart-issued)' }} />
-                    Printed
-                  </span>
-                  <span className="legend-item">
-                    <span className="legend-swatch" style={{ background: 'var(--chart-completed)' }} />
-                    Served
-                  </span>
-                </div>
+                <ChartLegend
+                  items={[
+                    { name: 'Printed', color: 'var(--series-1)' },
+                    { name: 'Served', color: 'var(--series-3)' },
+                  ]}
+                />
               </div>
 
-              <div className="chart-panel-body">
+              <div className="panel-body">
                 {loading ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 0' }}>
-                    <Skeleton height="175px" borderRadius="10px" />
-                    <Skeleton height="14px" width="40%" />
-                  </div>
-                ) : trendChart.coords.length === 0 ? (
+                  <Skeleton height="220px" borderRadius="8px" />
+                ) : !trendSeries.hasData ? (
                   <EmptyState
                     icon={<BarChart3 size={22} />}
                     title="No daily service records in this window"
@@ -882,97 +864,15 @@ export function ExecutiveDashboard({
                     compact
                   />
                 ) : (
-                  <div className="trend-chart-wrap">
-                    <svg
-                      className="trend-chart-svg"
-                      viewBox={`0 0 ${trendChart.width} ${trendChart.height}`}
-                      role="img"
-                      aria-label={`Daily service trends for ${selectedBranch.name}`}
-                    >
-                      <defs>
-                        <linearGradient id="branchDashboardAreaFill" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopOpacity="0.22" style={{ stopColor: 'var(--chart-issued)' }} />
-                          <stop offset="100%" stopOpacity="0.01" style={{ stopColor: 'var(--chart-issued)' }} />
-                        </linearGradient>
-                      </defs>
-
-                      {trendChart.yTicks.map((tick) => {
-                        const y =
-                          trendChart.padTop +
-                          trendChart.plotH -
-                          (tick / trendChart.yMax) * trendChart.plotH;
-                        return (
-                          <g key={tick}>
-                            <line
-                              x1={trendChart.padLeft}
-                              y1={y}
-                              x2={trendChart.width - trendChart.padRight}
-                              y2={y}
-                              strokeDasharray={tick === 0 ? undefined : '3 3'}
-                              style={{ stroke: 'var(--chart-grid)' }}
-                            />
-                            <text
-                              x={trendChart.padLeft - 8}
-                              y={y + 4}
-                              textAnchor="end"
-                              fontSize="10"
-                              style={{ fill: 'var(--chart-label)' }}
-                            >
-                              {tick}
-                            </text>
-                          </g>
-                        );
-                      })}
-
-                      {trendChart.areaIssued && (
-                        <path d={trendChart.areaIssued} fill="url(#branchDashboardAreaFill)" />
-                      )}
-
-                      <path
-                        d={trendChart.lineIssued}
-                        fill="none"
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                        style={{ stroke: 'var(--chart-issued)' }}
-                      />
-                      <path
-                        d={trendChart.lineCompleted}
-                        fill="none"
-                        strokeWidth="2.2"
-                        strokeDasharray="5 3"
-                        strokeLinecap="round"
-                        style={{ stroke: 'var(--chart-completed)' }}
-                      />
-
-                      {trendChart.coords.map((pt, idx) => {
-                        const showLabel =
-                          trendChart.coords.length <= 8 ||
-                          idx % 2 === 0 ||
-                          idx === trendChart.coords.length - 1;
-                        return (
-                          <g key={`${pt.fullDate}-${idx}`}>
-                            <circle cx={pt.x} cy={pt.yIssued} r="3.2" strokeWidth="1.5" style={{ fill: 'var(--chart-issued)', stroke: 'var(--chart-point-ring)' }}>
-                              <title>{`${pt.fullDate}: ${pt.issued} printed, ${pt.completed} served`}</title>
-                            </circle>
-                            <circle cx={pt.x} cy={pt.yCompleted} r="3" strokeWidth="1.5" style={{ fill: 'var(--chart-completed)', stroke: 'var(--chart-point-ring)' }}>
-                              <title>{`${pt.fullDate}: ${pt.completed} served`}</title>
-                            </circle>
-                            {showLabel && (
-                              <text
-                                x={pt.x}
-                                y={trendChart.height - 10}
-                                textAnchor="middle"
-                                fontSize="10"
-                                style={{ fill: 'var(--chart-label)' }}
-                              >
-                                {pt.label}
-                              </text>
-                            )}
-                          </g>
-                        );
-                      })}
-                    </svg>
-                  </div>
+                  <LineChart
+                    labels={trendSeries.labels}
+                    tooltipLabels={trendSeries.tooltipLabels}
+                    series={[
+                      { key: 'issued', name: 'Printed', color: 'var(--series-1)', values: trendSeries.issued },
+                      { key: 'completed', name: 'Served', color: 'var(--series-3)', values: trendSeries.completed },
+                    ]}
+                    ariaLabel={`Daily printed and served tickets for ${selectedBranch.name}`}
+                  />
                 )}
               </div>
             </section>
@@ -987,6 +887,31 @@ export function ExecutiveDashboard({
                 </div>
               </div>
 
+              <div className="panel-body" style={{ paddingBottom: 4 }}>
+                <div className="panel-subhead">Ticket outcomes ({trendDays} days)</div>
+                <StackedBar
+                  segments={[
+                    { key: 'served', label: 'Served', value: branchSummary?.total_completed ?? 0, color: 'var(--series-3)' },
+                    { key: 'skipped', label: 'Skipped', value: branchSummary?.total_skipped ?? 0, color: 'var(--series-2)' },
+                    {
+                      key: 'other',
+                      label: 'Not served',
+                      value: Math.max(
+                        0,
+                        (branchSummary?.total_issued ?? 0) - (branchSummary?.total_completed ?? 0) - (branchSummary?.total_skipped ?? 0),
+                      ),
+                      color: 'var(--viz-neutral)',
+                    },
+                  ]}
+                />
+                <ChartLegend
+                  items={[
+                    { name: `Served ${branchSummary?.total_completed ?? 0}`, color: 'var(--series-3)' },
+                    { name: `Skipped ${branchSummary?.total_skipped ?? 0}`, color: 'var(--series-2)' },
+                    { name: 'Other / open', color: 'var(--viz-neutral)' },
+                  ]}
+                />
+              </div>
               <div className="settings-list">
                 <div className="setting-row">
                   <div>
@@ -1062,11 +987,11 @@ export function ExecutiveDashboard({
               </div>
               {isLiveView ? (
                 <Badge variant={onlineCountersCount > 0 ? 'green' : 'gray'} size="sm">
-                  {onlineCountersCount} / {totalCountersCount} ONLINE
+                  {`${onlineCountersCount} / ${totalCountersCount} online`}
                 </Badge>
               ) : (
                 <Badge variant="gray" size="sm">
-                  {countersUsedOnDay} USED
+                  {`${countersUsedOnDay} used`}
                 </Badge>
               )}
             </div>
@@ -1291,7 +1216,128 @@ export function ExecutiveDashboard({
           }
           icon={<Ticket size={18} />}
           tone="blue"
+          trend={trendSeries.hasData ? trendSeries.issued : undefined}
         />
+      </div>
+
+      {/* Network trend & today's ticket split */}
+      <div className="viz-grid-2">
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Network Ticket Trend</h2>
+              <p>Printed and served tickets across all branches, last 14 days (PKT)</p>
+            </div>
+            <ChartLegend
+              items={[
+                { name: 'Printed', color: 'var(--series-1)' },
+                { name: 'Served', color: 'var(--series-3)' },
+              ]}
+            />
+          </div>
+          <div className="panel-body">
+            {loading && !networkTrend ? (
+              <Skeleton height="220px" borderRadius="8px" />
+            ) : !trendSeries.hasData ? (
+              <EmptyState
+                icon={<BarChart3 size={22} />}
+                title="No ticket history yet"
+                text="Daily totals appear here once branches synchronise ticket activity."
+                compact
+              />
+            ) : (
+              <LineChart
+                labels={trendSeries.labels}
+                tooltipLabels={trendSeries.tooltipLabels}
+                series={[
+                  { key: 'issued', name: 'Printed', color: 'var(--series-1)', values: trendSeries.issued },
+                  { key: 'completed', name: 'Served', color: 'var(--series-3)', values: trendSeries.completed },
+                ]}
+                ariaLabel="Network printed and served tickets for the last 14 days"
+              />
+            )}
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Today&apos;s Tickets</h2>
+              <p>Status of tickets printed today, all branches</p>
+            </div>
+          </div>
+          <div className="panel-body" style={{ justifyContent: 'center' }}>
+            {loading && !metrics ? (
+              <Skeleton height="150px" borderRadius="8px" />
+            ) : (
+              <DonutChart
+                segments={todaySplit}
+                centerValue={String(metrics?.issued_today ?? 0)}
+                centerLabel="printed today"
+                ariaLabel="Today's tickets by status"
+              />
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Volume by branch & items needing attention */}
+      <div className="viz-grid-2">
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Today&apos;s Volume by Branch</h2>
+              <p>Select a branch column to open its dashboard</p>
+            </div>
+            <ChartLegend
+              items={[
+                { name: 'Printed', color: 'var(--series-1)' },
+                { name: 'Served', color: 'var(--series-3)' },
+                { name: 'Skipped', color: 'var(--series-2)' },
+              ]}
+            />
+          </div>
+          <div className="panel-body">
+            {loading && rankedBranches.every((r) => r.todayVolume === 0) ? (
+              <Skeleton height="220px" borderRadius="8px" />
+            ) : rankedBranches.length === 0 ? (
+              <EmptyState icon={<Building2 size={22} />} title="No branches registered" text="Register a branch to compare activity." compact />
+            ) : (
+              <ColumnChart
+                categories={rankedBranches.slice(0, 12).map((r) => r.branch.name)}
+                series={[
+                  { key: 'issued', name: 'Printed', color: 'var(--series-1)', values: rankedBranches.slice(0, 12).map((r) => r.todayVolume) },
+                  { key: 'served', name: 'Served', color: 'var(--series-3)', values: rankedBranches.slice(0, 12).map((r) => r.servedToday) },
+                  { key: 'skipped', name: 'Skipped', color: 'var(--series-2)', values: rankedBranches.slice(0, 12).map((r) => r.skippedToday) },
+                ]}
+                onSelectCategory={(i) => onChangeSelectedBranch(rankedBranches[i].branch.id)}
+                ariaLabel="Today's printed, served and skipped tickets by branch"
+              />
+            )}
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Needs Attention</h2>
+              <p>Connectivity and service issues detected today</p>
+            </div>
+            {attentionFindings.length > 0 && (
+              <Badge variant="amber" size="sm">{`${attentionFindings.length} open`}</Badge>
+            )}
+          </div>
+          {loading && !metrics ? (
+            <TableSkeleton rows={3} cols={1} />
+          ) : (
+            <FindingsList
+              findings={attentionFindings}
+              limit={4}
+              emptyText="All branches are online and within service targets today."
+              onOpenBranch={(id) => onChangeSelectedBranch(id)}
+            />
+          )}
+        </section>
       </div>
 
       {/* Branch Performance Comparison Table (Dynamically Ranked Highest to Lowest Activity) */}
@@ -1313,7 +1359,7 @@ export function ExecutiveDashboard({
                   background: realtimeActive ? 'var(--green-dot)' : 'var(--amber-dot)',
                 }}
               />
-              <span>{realtimeActive ? 'LIVE' : 'UPDATING'}</span>
+              <span>{realtimeActive ? 'Live' : 'Updating'}</span>
             </div>
             <button type="button" className="small-link" onClick={() => onNavigate('branches')}>
               Manage Branches <ArrowUpRight size={13} />
@@ -1362,7 +1408,7 @@ export function ExecutiveDashboard({
                     >
                       <td>
                         <span className={`rank-badge ${isTopActive ? 'top' : ''}`}>
-                          #{rank}
+                          {rank}
                         </span>
                       </td>
                       <td>

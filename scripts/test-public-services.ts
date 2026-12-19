@@ -958,6 +958,7 @@ if (existsSync(distPublicDir)) {
       'sb_secret_',
       '/rest/v1/rpc/',
       'admin-invite-user',
+      'admin-manage-user',
       'signInWithPassword',
       'HEAD OFFICE PORTAL',
       'MULTI-FACTOR AUTHENTICATION',

@@ -516,6 +516,7 @@ async function main() {
 
     const expectedVerifyJwt: Record<string, 'true' | 'false'> = {
       'admin-invite-user': 'true',
+      'admin-manage-user': 'true',
       'branch-activate': 'false',
       'branch-feedback-sync': 'false',
       'branch-revoke': 'false',

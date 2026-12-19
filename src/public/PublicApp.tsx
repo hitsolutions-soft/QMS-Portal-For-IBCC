@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Home } from 'lucide-react';
 import { isPublicApiConfigured } from './api';
+import { loadUrduFont } from './boot';
 import { PublicShell } from './components/PublicShell';
 import { PUBLIC_DICT } from './i18n';
 import { PublicFeedbackPage } from './pages/PublicFeedbackPage';
@@ -52,6 +53,10 @@ export function PublicApp({ standaloneMode = true }: PublicAppProps) {
       window.removeEventListener('hashchange', syncLocation);
     };
   }, [standaloneMode]);
+
+  useEffect(() => {
+    if (lang === 'ur') loadUrduFont();
+  }, [lang]);
 
   const t = PUBLIC_DICT[lang];
 

@@ -4,6 +4,7 @@ import {
   Building2,
   FileBarChart2,
   TrendingUp,
+  MessageSquareText,
   Users,
   Settings,
   ScrollText,
@@ -150,6 +151,7 @@ export function Sidebar({
       ? [
           { id: 'reports' as PageId, label: 'Reports', icon: FileBarChart2 },
           { id: 'analytics' as PageId, label: 'Analytics', icon: TrendingUp },
+          { id: 'feedback' as PageId, label: 'Feedback', icon: MessageSquareText },
         ]
       : []),
   ];

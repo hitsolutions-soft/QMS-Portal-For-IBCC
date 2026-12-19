@@ -8,9 +8,11 @@ interface ModalProps {
   subtitle?: string;
   children: ReactNode;
   maxWidth?: string;
+  /** False hides the close button (the dialog must be completed). */
+  dismissible?: boolean;
 }
 
-export function Modal({ isOpen, onClose, title, subtitle, children, maxWidth = '580px' }: ModalProps) {
+export function Modal({ isOpen, onClose, title, subtitle, children, maxWidth = '580px', dismissible = true }: ModalProps) {
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape' && isOpen) {
@@ -44,14 +46,14 @@ export function Modal({ isOpen, onClose, title, subtitle, children, maxWidth = '
             <h3 id="modal-title">{title}</h3>
             {subtitle && <p className="modal-subtitle">{subtitle}</p>}
           </div>
-          <button
+          {dismissible && <button
             className="icon-button modal-close"
             onClick={onClose}
             aria-label="Close dialog"
             title="Close dialog"
           >
             <X size={18} />
-          </button>
+          </button>}
         </div>
         <div className="modal-body">{children}</div>
       </div>

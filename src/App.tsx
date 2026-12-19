@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Activity, AlertCircle, ArrowUpRight,
+  AlertCircle, ArrowUpRight,
   KeyRound, LockKeyhole, RefreshCw, Shield, ShieldCheck, Eye, EyeOff,
 } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
@@ -17,12 +17,14 @@ import type { AuditLog, Branch, PageId, PortalAccess, PortalRole, PortalUser } f
 import { roleLabels } from './lib/permissions';
 import { applyTheme, useTheme } from './lib/theme';
 import { useFullscreen } from './lib/fullscreen';
+import { getPreferences, usePreferences } from './lib/preferences';
 
 // Components & Modals
 import { Sidebar } from './components/layout/Sidebar';
 import { Topbar } from './components/layout/Topbar';
 import { BranchModal } from './components/modals/BranchModal';
-import { InviteUserModal } from './components/modals/InviteUserModal';
+import { AddUserModal } from './components/modals/AddUserModal';
+import { ChangePasswordModal } from './components/modals/ChangePasswordModal';
 import { UserDetailModal } from './components/modals/UserDetailModal';
 import { AuditDetailModal } from './components/modals/AuditDetailModal';
 
@@ -31,6 +33,7 @@ import { ExecutiveDashboard } from './pages/ExecutiveDashboard';
 import { BranchManagement } from './pages/BranchManagement';
 import { ReportsPage } from './pages/ReportsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
+import { FeedbackManagement } from './pages/FeedbackManagement';
 import { UserManagement } from './pages/UserManagement';
 import { AuditLogs } from './pages/AuditLogs';
 import { SystemSettings } from './pages/SystemSettings';
@@ -54,6 +57,7 @@ const VALID_PAGES: ReadonlySet<PageId> = new Set([
   'branches',
   'reports',
   'analytics',
+  'feedback',
   'users',
   'settings',
   'audit',
@@ -64,7 +68,7 @@ function readInitialPageFromUrl(): PageId {
   const raw = new URLSearchParams(window.location.search).get('page')?.trim().toLowerCase();
   if (raw === 'logs' || raw === 'system-logs') return 'audit';
   if (raw && VALID_PAGES.has(raw as PageId)) return raw as PageId;
-  return 'dashboard';
+  return getPreferences().landingPage;
 }
 
 function readInitialBranchFromTab(): string | null {
@@ -162,9 +166,18 @@ export default function App() {
     }
 
     let active = true;
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      if (nextSession) setBypassDismissed(false);
-      setSession(nextSession);
+    const client = supabase;
+    const { data: listener } = client.auth.onAuthStateChange(() => {
+      // Sessions are tab-scoped (sessionStorage), but supabase-js also relays other tabs' sign-ins.
+      // Read this tab's own store so another account signed in elsewhere never leaks in.
+      // Deferred: awaiting auth calls inside this callback can deadlock supabase-js.
+      setTimeout(() => {
+        void client.auth.getSession().then(({ data }) => {
+          if (!active) return;
+          if (data.session) setBypassDismissed(false);
+          setSession(data.session);
+        });
+      }, 0);
     });
 
     void supabase.auth
@@ -192,7 +205,9 @@ export default function App() {
       return;
     }
     let active = true;
-    setChecking(true);
+    // A refreshed or updated session for the same user re-validates without unmounting the portal.
+    const sameUserRefresh = gate?.status === 'ready' && session?.user.id === gate.session.user.id;
+    if (!sameUserRefresh) setChecking(true);
     void resolveAuthGate(session, { allowDevBypass: !bypassDismissed }).then((result) => {
       if (!active) return;
       setGate(result);
@@ -292,12 +307,6 @@ function LoginScreen({ error, onClearError }: { error: string; onClearError: () 
         <div className="story-content">
           <p className="eyebrow">CENTRAL OPERATIONS &amp; GOVERNANCE</p>
           <h1>One command view.<br /><span>Every branch.</span></h1>
-          <p className="story-copy">A secure central workspace for monitoring queue operations, branch performance and accountability across all regional offices.</p>
-          <div className="story-assurances">
-            <div><ShieldCheck size={18} /><span>PostgreSQL Row-Level Security Enforced</span></div>
-            <div><LockKeyhole size={18} /><span>Active Account &amp; Role-Based Access Control</span></div>
-            <div><Activity size={18} /><span>Tamper-Proof Immutable Audit Logging</span></div>
-          </div>
         </div>
         <div className="story-footer">PRIVATE MANAGEMENT SYSTEM <span>•</span> AUTHORIZED USERS ONLY</div>
       </section>
@@ -381,7 +390,8 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
   );
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
-  const { theme, toggleTheme } = useTheme();
+  const { theme, setTheme, toggleTheme } = useTheme();
+  const preferences = usePreferences();
   const { supported: fullscreenSupported, isFullscreen, toggleFullscreen } = useFullscreen();
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
 
@@ -399,6 +409,7 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
   const [branchModalOpen, setBranchModalOpen] = useState(false);
   const [branchToEdit, setBranchToEdit] = useState<Branch | null>(null);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<PortalUser | null>(null);
   const [selectedLog, setSelectedLog] = useState<AuditLog | null>(null);
 
@@ -480,7 +491,7 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
     try {
       const [nextAccess, nextLogs] = await Promise.all([
         loadPortalAccess(session.user.id),
-        loadRecentAuditLogs({ limit: 100 }),
+        loadRecentAuditLogs({ limit: getPreferences().auditLogLimit }),
       ]);
       setAccess(nextAccess);
       setLogs(nextLogs);
@@ -505,7 +516,27 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
 
   useEffect(() => {
     void refresh();
-  }, [session.user.id]);
+  }, [session.user.id, preferences.auditLogLimit]);
+
+  // Automatic sign-out after the configured idle period (Settings → Session).
+  const signOutRef = useRef(onSignOut);
+  signOutRef.current = onSignOut;
+  useEffect(() => {
+    const minutes = preferences.idleSignOutMinutes;
+    if (!minutes || typeof window === 'undefined') return;
+    let timer: ReturnType<typeof setTimeout>;
+    const reset = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => signOutRef.current(), minutes * 60_000);
+    };
+    const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
+    events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
+    reset();
+    return () => {
+      clearTimeout(timer);
+      events.forEach((e) => window.removeEventListener(e, reset));
+    };
+  }, [preferences.idleSignOutMinutes]);
 
   // Clear invalid selected branch IDs if the branch is no longer in authorized registered branches
   useEffect(() => {
@@ -526,6 +557,7 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
   const canViewReports = hasGlobalAccess || roles.includes('branch_manager');
   const displayName = session.user.user_metadata?.display_name || session.user.email?.split('@')[0] || 'Portal User';
   const primaryRole = roles[0] ? roleLabels[roles[0]] : 'No role assigned';
+  const mustChangePassword = session.user.user_metadata?.must_change_password === true;
 
   const selectedBranch = useMemo(
     () => (selectedBranchId && access ? access.branches.find((b) => b.id === selectedBranchId) ?? null : null),
@@ -545,7 +577,7 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
     if ((activePage === 'users' || activePage === 'settings') && !hasGlobalAccess) {
       return 'dashboard';
     }
-    if ((activePage === 'reports' || activePage === 'analytics') && !canViewReports) {
+    if ((activePage === 'reports' || activePage === 'analytics' || activePage === 'feedback') && !canViewReports) {
       return 'dashboard';
     }
     return activePage;
@@ -572,7 +604,7 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell density-${preferences.tableDensity}`}>
       {/* Sidebar Navigation */}
       <Sidebar
         id={SIDEBAR_ID}
@@ -607,6 +639,7 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
           refreshing={refreshing}
           displayName={displayName}
           primaryRole={primaryRole}
+          onOpenAccount={() => setPasswordModalOpen(true)}
         />
 
         <div className="page-content">
@@ -695,6 +728,15 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
                 />
               )}
 
+              {effectivePage === 'feedback' && (
+                <FeedbackManagement
+                  access={access}
+                  hasGlobalAccess={hasGlobalAccess}
+                  selectedBranchId={selectedBranchId}
+                  onChangeSelectedBranch={updateTabBranch}
+                />
+              )}
+
               {effectivePage === 'users' && (
                 <UserManagement
                   users={users}
@@ -709,13 +751,17 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
                 <SystemSettings
                   access={access}
                   roles={roles}
+                  users={users}
                   sessionEmail={session.user.email || 'internal'}
+                  theme={theme}
+                  onChangeTheme={setTheme}
                 />
               )}
 
               {effectivePage === 'audit' && (
                 <AuditLogs
                   logs={logs}
+                  users={users}
                   branches={access.branches}
                   hasGlobalAccess={hasGlobalAccess}
                   selectedBranchId={selectedBranchId}
@@ -741,7 +787,7 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
       />
 
       {access && (
-        <InviteUserModal
+        <AddUserModal
           isOpen={inviteModalOpen}
           onClose={() => setInviteModalOpen(false)}
           branches={access.branches}
@@ -753,16 +799,21 @@ function PortalScreen({ session, onSignOut }: { session: Session; onSignOut: () 
         <UserDetailModal
           isOpen={Boolean(selectedUser)}
           onClose={() => setSelectedUser(null)}
-          user={selectedUser}
+          user={selectedUser ? users.find((u) => u.id === selectedUser.id) ?? selectedUser : null}
           currentUserId={session.user.id}
           isSuperAdmin={roles.includes('super_admin')}
           branches={access.branches}
-          onSuccess={() => {
-            void refresh();
-            setSelectedUser(null);
-          }}
+          onChanged={() => void refresh()}
         />
       )}
+
+      <ChangePasswordModal
+        isOpen={passwordModalOpen || mustChangePassword}
+        onClose={() => setPasswordModalOpen(false)}
+        email={session.user.email ?? ''}
+        required={mustChangePassword}
+        onSignOut={onSignOut}
+      />
 
       {access && (
         <AuditDetailModal
